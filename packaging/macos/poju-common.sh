@@ -16,14 +16,14 @@ poju_check_existing_runtime() {
         fi
         for path in BepInEx/core/BepInEx.dll BepInEx/core/BepInEx.Preloader.dll BepInEx/core/0Harmony.dll libdoorstop.dylib run_bepinex.sh; do
             if [ ! -f "$root/$path" ]; then
-                poju_error "现有 BepInEx 不完整，缺少 $path。请先整理现有安装。"; return 1
+                poju_error "现有 BepInEx 不完整，缺少 ${path}。请先整理现有安装。"; return 1
             fi
         done
     fi
     if [ -d "$root/BepInEx/plugins" ]; then
         while IFS= read -r -d '' dll; do
             if LC_ALL=C grep -a -F -q 'netcan.monstertrain2.isolationprobe' "$dll"; then
-                poju_error "检测到开发用隔离探针：$dll。请先移走该 DLL。"; return 1
+                poju_error "检测到开发用隔离探针：${dll}。请先移走该 DLL。"; return 1
             fi
         done < <(find "$root/BepInEx/plugins" -type f -name '*.dll' -print0)
     fi

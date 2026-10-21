@@ -8,7 +8,7 @@ game_root=${1:-"$HOME/Library/Application Support/Steam/steamapps/common/Monster
 
 fail() { printf '安装未完成：%s\n' "$*" >&2; exit 1; }
 [ "$(uname -s)" = Darwin ] || fail '请在 Mac 上运行此安装器。'
-[ -d "$game_root" ] || fail "找不到游戏目录：$game_root。将游戏目录作为参数传入。"
+[ -d "$game_root" ] || fail "找不到游戏目录：${game_root}。将游戏目录作为参数传入。"
 game_root=$(CDPATH= cd -- "$game_root" && pwd -P)
 if [[ "$game_root" = *.app ]]; then app=$game_root; game_root=$(dirname -- "$app")
 else
