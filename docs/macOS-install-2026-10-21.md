@@ -71,3 +71,19 @@ Chainloader startup complete
 ```
 
 安装前后日志和安装前配置的本地快照保存在上述归档的同级目录，未纳入 Git。
+
+## 后续修复：加载成功但无面板
+
+用户反馈：已进入战斗且能正常出牌，但没有助手面板。日志仍只有初始化成功，
+无采集或建议记录。本机 BepInEx 原入口为 `Application..cctor`，与
+[上游问题 #1393](https://github.com/BepInEx/BepInEx/issues/1393) 的症状一致。
+
+已备份 `BepInEx.cfg` 和当时日志到游戏目录下：
+
+`BepInEx/PojuBackups/entrypoint-20261021-224653`
+
+仅将 `[Preloader.Entrypoint]` 的 `Type = Application` 改为 `Type = MonoBehaviour`，
+保留 `Assembly = UnityEngine.CoreModule.dll` 和 `Method = .cctor`。
+用户保存退出后，重新通过 Steam 启动，确认仍成功加载 0.2.3；随后用户明确确认
+已经看到面板或按钮。此次未修改插件 DLL，也未更换运行时；战斗建议结果尚未验收。
+开头“仅验收启动链”的记录描述首次安装状态，本次追加了用户确认的面板显示验收。

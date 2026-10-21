@@ -84,6 +84,22 @@ BepInEx 的必要文件，同时检测误装的开发探针；检查通过
 可以帮助定位游戏版本/机制兼容性。如果连日志都没有，先检查 Steam 启动选项
 及 BepInEx 加载。Apple 芯片上加载器仍可能遇到上游架构问题，请反馈原始日志。
 
+若已有 `POJU-READY`，进入战斗后仍完全没有面板和右上角按钮，可能是 BepInEx
+入口过早，插件初始化成功但没有收到 Unity 每帧更新。本机原生 ARM64 游戏
+2.2.1 已遇到此问题：保存并退出游戏，备份 `BepInEx/config/BepInEx.cfg`，
+将其中的入口配置改为以下内容，再从 Steam 重启：
+
+```ini
+[Preloader.Entrypoint]
+Assembly = UnityEngine.CoreModule.dll
+Type = MonoBehaviour
+Method = .cctor
+```
+
+本机仅将 `Type = Application` 改为 `Type = MonoBehaviour` 后，用户确认面板恢复。
+该配置需要重启生效。依据：[BepInEx 官方入口排查说明](https://docs.bepinex.dev/articles/user_guide/troubleshooting.html#unity-2017-and-newer)、
+[初始化成功但 Update 不运行的上游问题](https://github.com/BepInEx/BepInEx/issues/1393)。
+
 若通过 CrossOver / Whisky 玩 **Windows 版**，需要瓶内 Windows BepInEx 5，
 不能使用本包的 macOS 启动器和 `.dylib`。同一组 `BepInEx/plugins/PojuAdvisor`
 DLL 可复制进 Windows 游戏目录。该路径也尚未进行 Mac 实机验收。
