@@ -33,3 +33,19 @@
 及 `Chainloader startup complete`，启动日志无 Error/Fatal。本次未验收面板或战斗建议。
 安装文件校验、备份位置和启动结果保存为上述更新包同级的 `INSTALL.json`，
 启动日志快照为 `LogOutput-installed.log`；这些本地记录未纳入 Git。
+
+## 再次同步主干后的构建
+
+随后同步主干 `74f9272`，本分支 5 个提交无冲突 rebase，`git range-diff` 确认
+补丁内容保持一致。新构建源码为 `b4b064330d59320a0817baf8f67167d7e82a70bb`。
+这次主干更新仅含测试、夹具及验收文档，未改动插件源码。
+
+相同 SDK 和引用路径下，Advisor Release 构建耗时 8.41 秒，0 错误、568 警告。
+AnyCPU、0.2.3.0、玩家入口及开发入口排除检查通过；ZIP CRC 与完整 SHA256
+清单通过。新插件更新包：
+
+`results/mod-dist/20261023-212134/PojuAdvisor-0.2.3-macOS-plugin.zip`
+
+SHA256：`ca93c10d52ce26c97fe53d0ded6d6ba1016daee1d957d53dc1f22ecb38ef8f51`
+
+构建日志保存在该包同级的 `advisor-release.log`。本次仅构建，尚未安装此产物。
