@@ -20,4 +20,16 @@
 
 验证通过：PE 元数据确认 0.2.3.0、AnyCPU IL、`AdvisorPlugin` 入口，排除
 `ProbePlugin`、`NativeReplayScenario`、`PlayerAdvisorProbe`；ZIP CRC 和包内
-完整 SHA256 清单通过。本次仅构建，未更新游戏目录或进行游戏内验收。
+完整 SHA256 清单通过。构建阶段未更新游戏目录或进行游戏内验收。
+
+## 随后安装与启动验证
+
+用户随后要求安装，已在游戏退出时更新三个插件 DLL，逐字节校验与上述构建产物
+一致。旧版备份位于游戏目录的 `BepInEx/PojuBackups/20261023-211428.j66M6R`。
+运行时、Doorstop 4.6.0、启动器及两份配置的安装前后 SHA256 均一致；
+保留 `Type = MonoBehaviour` 入口和 `ToggleKey = P`。
+
+通过 Steam 启动，新的日志确认 `POJU-READY version=0.2.3 platform=OSXPlayer game=2.2.1`
+及 `Chainloader startup complete`，启动日志无 Error/Fatal。本次未验收面板或战斗建议。
+安装文件校验、备份位置和启动结果保存为上述更新包同级的 `INSTALL.json`，
+启动日志快照为 `LogOutput-installed.log`；这些本地记录未纳入 Git。
