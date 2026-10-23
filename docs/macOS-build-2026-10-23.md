@@ -80,4 +80,13 @@ AnyCPU、0.2.3.0、玩家入口及开发入口排除检查通过；ZIP CRC 和�
 
 SHA256：`7350a1decc67f653283599f4788b73d0bdae49a2b82083b7b3b283116e4dfa03`
 
-构建日志位于包同级的 `advisor-release.log`。此产物尚未安装，未进行游戏内验收。
+构建日志位于包同级的 `advisor-release.log`。构建阶段未安装此产物。
+
+随后按用户要求安装，三个插件 DLL 与构建产物校验一致；旧版备份位于游戏目录的
+`BepInEx/PojuBackups/20261023-222920.m1Lm4G`。运行时、启动器、BepInEx 配置
+及助手配置的安装前后 SHA256 均一致，保留 Doorstop 4.6.0、`MonoBehaviour`
+入口和 `P` 键开关。
+
+已从 Steam 启动，新的日志包含 `POJU-READY version=0.2.3 platform=OSXPlayer game=2.2.1`
+及 `Chainloader startup complete`，无 Error/Fatal。本次未验收面板或战斗建议。
+安装记录和启动日志分别保存于包同级的 `INSTALL.json`、`LogOutput-installed.log`。
