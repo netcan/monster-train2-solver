@@ -49,3 +49,19 @@ AnyCPU、0.2.3.0、玩家入口及开发入口排除检查通过；ZIP CRC 与�
 SHA256：`ca93c10d52ce26c97fe53d0ded6d6ba1016daee1d957d53dc1f22ecb38ef8f51`
 
 构建日志保存在该包同级的 `advisor-release.log`。本次仅构建，尚未安装此产物。
+
+## 同步主干 e1dab24 后的构建
+
+再次同步到主干 `e1dab24`，6 个本地提交无冲突 rebase，`git range-diff` 确认
+补丁内容保持一致。构建源码为 `67215ff2fb1fbc53b0d7ad3cfd28b0a5a56ee357`。
+本次包含浏览楼层时复用建议和运行中搜索的更新，以及 Ring7 验收记录。
+
+相同 SDK 和引用路径下，Advisor Release 构建耗时 8.53 秒，0 错误、568 警告。
+AnyCPU、0.2.3.0、玩家入口及开发入口排除检查通过；ZIP CRC 和完整 SHA256
+清单通过。插件更新包：
+
+`results/mod-dist/20261023-215940/PojuAdvisor-0.2.3-macOS-plugin.zip`
+
+SHA256：`9fbf114708deb1582cdc480c3b1ae47eee7e6b24485632cd58004c360b31d469`
+
+构建日志位于包同级的 `advisor-release.log`。此产物尚未安装，未进行游戏内验收。
