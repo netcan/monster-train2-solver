@@ -2322,3 +2322,36 @@ guidance/presentation/browse/history 检查全部通过，日志 `cachedPolicies
 `014dd797...0c7`），备份/回执
 `BepInEx/PojuBackups/OpeningFloorSearch-20261212-211926/installation.json`，配置
 哈希未变。未跑 Mac 构建与全量回归。
+
+## 搜索算法与模拟热路径性能优化 · 0.2.443 · 2026-12-12
+
+在模拟/校验/状态键热路径实施零语义变更优化：无锁缓存不可变 `CombatRelicState` /
+`CombatContext` / `TriggerCountState` / `BattleSpawnPoints` 校验结果，`CombatContext` /
+`CombatUnit` / `BattleStatistics` / `RoomCombatState` 高频派生改用 `MemberwiseClone()`
+与零分配循环，消除 `ApplyRelicUnitUpgradeTriggers` 循环闭包与 `TriggerCountModel`
+重复去重分配，并预计算 `BattleStateKeys` 常用标量与前缀。搜索算法层在
+`ParallelBattlePlanner` 消除 Worker 1 重复确定性基线，并将 `BattlePlanner.PlanCore`
+的 Beam 子节点展开统一为战术策略续跑 `TacticalRollout`（延迟首回合状态建键去重，
+消除空手 `Rollout` 丢弃剩余手牌的短视界陷阱）。详见
+[search-performance-optimization.md](search-performance-optimization.md)。
+
+.NET 8 基准下 `PlayCard` 提速 3.5×–8.7×、分配下降 78%–92%，`EndTurn` 提速 3.2×、
+分配下降 81%；10 场 256 节点并行整场搜索提速 2.8×–4.6× 且全部通过完整状态/RNG 重放；
+`FragileDefault` 3 秒滚动预测展开节点从 309 增至 999、胜局薪火从 2 血提升至 12 血。
+`Check-SolverCompletion.ps1`（2,875 份归档与全部机制/负向守卫）、`Check-BattlePlanner`、
+`Check-BattleAdvisor`、`Check-DefaultAdvice` 及全部并行/剪枝/早停/预算检查均通过。
+
+聚焦原生验收（worker3，Unity Mono）：profile
+`.probe-runs/full-battle-units-spells-and-junk-20261212-224936-1d0fd5b9`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+四项失败计数 0、`NativeSeconds=95.11`、Trace SHA256
+`ce4be2d35a86d3d3456618a44385d5f177409d1de3653def4f42411036005d85`；
+`PLAYER-ADVISOR-PASS version=0.2.443.0 publications=30` 及全部 UI/guidance/presentation/
+browse/history/debug snapshot 检查通过。实机 Unity Mono 首回合热态 256 节点全部完成
+耗时 `1875.1ms`（此前 0.2.442 在 `3003.7ms` 超时仅展开 130 节点，吞吐提升 **3.15×**）。
+
+安装：2026-12-12 22:51:50（游戏停止时）完成备份与替换，三个安装 DLL 与验收构建逐字节
+一致（Advisor `b906f949...92d`、Model `21d72d16...0c4`、FixtureArchive
+`c9aa99ee...b82`），备份/回执
+`BepInEx/PojuBackups/SearchPerfOpt-20261212-225149/installation.json`，配置
+哈希未变（`85ab790c...a0`）。未跑 Mac 构建与全量千归档回归。

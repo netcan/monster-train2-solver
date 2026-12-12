@@ -1,13 +1,28 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace MonsterTrain2Poju.Model
 {
+    internal sealed class RelicValidationCache
+    {
+        internal static readonly RelicValidationCache Valid = new RelicValidationCache(null);
+        internal static readonly RelicValidationCache NeedsListCheck = new RelicValidationCache(null);
+        internal readonly string? Error;
+        internal RelicValidationCache(string? error) => Error = error;
+    }
+
     // Preserve the native manager's order and runtime effect types. Duplicate relic
     // definitions can be separate instances; their presence is not a stack count.
     public sealed class CombatRelicState
     {
+        private RelicValidationCache? selfValidation;
+        private RelicValidationCache? detailValidation;
+        internal RelicValidationCache? GetSelfValidation() => Volatile.Read(ref selfValidation);
+        internal void SetSelfValidation(RelicValidationCache result) => Volatile.Write(ref selfValidation, result);
+        internal RelicValidationCache? GetDetailValidation() => Volatile.Read(ref detailValidation);
+        internal void SetDetailValidation(RelicValidationCache result) => Volatile.Write(ref detailValidation, result);
         public string DataId { get; }
         public string AssetKey { get; }
         public IReadOnlyList<string> EffectTypes { get; }
@@ -368,32 +383,107 @@ namespace MonsterTrain2Poju.Model
         } && unit.Subtypes.Contains("SubtypesData_Boss");
         internal static bool AbilitiesTriggerIncant(CombatContext? context) =>
             context?.Relics?.Any(relic => relic.EffectTypes.Contains(AbilityIncant)) == true;
-        internal static string? Validate(CombatContext? context) => ConduitModel.Validate(context) ?? Validate(context?.Relics) ??
-            StartingUnitDeckUpgradeModel.Validate(context) ??
-            ValidateLonelyRooms(context) ?? RelicStartCombatAttachmentModel.Validate(context) ?? RelicShowtimeModel.Validate(context) ??
-            GoldRewardModel.Validate(context) ??
-            (context?.Relics?.Any(relic => relic.EffectTypes.Contains(ModifyTriggerCount) || relic.EffectTypes.Contains(AddTrigger)) == true && context.TriggerCounts == null
-                ? "Missing native relic trigger count cache." : TriggerCountModel.Validate(context?.TriggerCounts)) ??
-            (context?.Relics?.Any(relic => relic.EffectTypes.Contains(ModifyDragonsHoardCap)) == true &&
-                (context.Resources?.DragonsHoardCap is not int cap || context.QueryFrame?.DragonsHoard is not int hoard || hoard < 0 || hoard > cap)
-                ? "Missing or inconsistent settled native Dragon's Hoard state." : RelicResourceModel.Validate(context));
+        internal static string? Validate(CombatContext? context)
+        {
+            if (context == null) return null;
+            if (context.GetRelicContextValidation() is RelicValidationCache cached) return cached.Error;
+            string? error = ConduitModel.Validate(context) ?? ValidateContextRelics(context) ??
+                StartingUnitDeckUpgradeModel.Validate(context) ??
+                ValidateLonelyRooms(context) ?? RelicStartCombatAttachmentModel.Validate(context) ?? RelicShowtimeModel.Validate(context) ??
+                GoldRewardModel.Validate(context) ??
+                (HasTriggerCountRelic(context.Relics) && context.TriggerCounts == null
+                    ? "Missing native relic trigger count cache." : TriggerCountModel.Validate(context.TriggerCounts)) ??
+                (HasRelicEffect(context.Relics, ModifyDragonsHoardCap) &&
+                    (context.Resources?.DragonsHoardCap is not int cap || context.QueryFrame?.DragonsHoard is not int hoard || hoard < 0 || hoard > cap)
+                    ? "Missing or inconsistent settled native Dragon's Hoard state." : RelicResourceModel.Validate(context));
+            context.SetRelicContextValidation(error == null ? RelicValidationCache.Valid : new RelicValidationCache(error));
+            return error;
+        }
+
+        private static string? ValidateContextRelics(CombatContext context)
+        {
+            if (context.GetRelicsListValidation() is RelicValidationCache cached) return cached.Error;
+            string? error = Validate(context.Relics);
+            context.SetRelicsListValidation(error == null ? RelicValidationCache.Valid : new RelicValidationCache(error));
+            return error;
+        }
+
+        private static bool HasTriggerCountRelic(IReadOnlyList<CombatRelicState>? relics)
+        {
+            if (relics == null) return false;
+            for (int i = 0; i < relics.Count; i++)
+            {
+                IReadOnlyList<string> effects = relics[i].EffectTypes;
+                for (int j = 0; j < effects.Count; j++)
+                    if (effects[j] == ModifyTriggerCount || effects[j] == AddTrigger) return true;
+            }
+            return false;
+        }
+
+        private static bool HasRelicEffect(IReadOnlyList<CombatRelicState>? relics, string target)
+        {
+            if (relics == null) return false;
+            for (int i = 0; i < relics.Count; i++)
+            {
+                IReadOnlyList<string> effects = relics[i].EffectTypes;
+                for (int j = 0; j < effects.Count; j++)
+                    if (effects[j] == target) return true;
+            }
+            return false;
+        }
+
+        private static string? ValidateDetailsCached(CombatRelicState relic)
+        {
+            if (relic.GetDetailValidation() is RelicValidationCache cached) return cached.Error;
+            string? error = RelicPercentageStatModel.Validate(relic) ?? RelicAfterSpawnChanceStatusModel.Validate(relic) ?? RelicStartCombatAttachmentModel.Validate(relic) ?? RelicCardModifierModel.Validate(relic) ?? RelicCardTypeCostModel.Validate(relic) ?? RelicCardHealthModel.Validate(relic) ?? RelicCardAttackModel.Validate(relic) ?? RelicUnitUpgradeTriggerModel.Validate(relic) ?? RelicSoloUnitUpgradeModel.Validate(relic) ?? RelicMagicPowerModel.Validate(relic) ?? RelicCardPlayMagicPowerModel.Validate(relic) ?? RelicCardDamageStatusModel.Validate(relic) ?? RelicCardPlayCorruptionModel.Validate(relic) ?? RelicCardPlayGoldOnExhaustModel.Validate(relic) ?? RelicCopyCardOnCardPlayModel.Validate(relic) ?? RelicMonsterSpellTargetingModel.Validate(relic) ?? RelicCheaperSpellUpgradeModel.Validate(relic) ?? RelicUnstableRebalanceModel.Validate(relic) ?? RelicCardDrawOnCardPlayModel.Validate(relic) ?? RelicCardPlayRoomCapacityModel.Validate(relic) ?? RelicRoomAttachmentReplicationModel.Validate(relic) ?? RelicSummonDamageModel.Validate(relic) ?? RelicFloorTransitionDamageModel.Validate(relic) ?? RelicSpawnStatusModel.Validate(relic) ?? RelicRoomEntryStatusModel.Validate(relic) ?? RelicCorruptionStatusModel.Validate(relic) ?? RelicCharacterTriggerModel.Validate(relic) ?? RelicStatusStackModel.Validate(relic) ?? RelicStatusMagnitudeModel.Validate(relic) ?? RelicStatusDecayModel.Validate(relic) ?? RelicForgePointModel.Validate(relic) ?? RelicMoonPhaseHealModel.Validate(relic) ?? RelicMoonPhaseStatusModel.Validate(relic) ?? RelicResourceModel.Validate(relic);
+            relic.SetDetailValidation(error == null ? RelicValidationCache.Valid : new RelicValidationCache(error));
+            return error;
+        }
+
         internal static string? Validate(IReadOnlyList<CombatRelicState>? relics)
         {
             if (relics == null) return null; // Legacy captures retained their external-effect guard.
-            if (relics.Count(RelicBothSidesUnitsModel.Applies) > 1)
-                return "Duplicate original BothSidesUnitsAreStronger owner.";
-            if (relics.Count(OriginalAllSubtypesModel.IsOwner) > 1)
+            int bothSidesCount = 0;
+            int allSubtypesCount = 0;
+            for (int i = 0; i < relics.Count; i++)
+            {
+                CombatRelicState item = relics[i];
+                if (RelicBothSidesUnitsModel.Applies(item) && ++bothSidesCount > 1)
+                    return "Duplicate original BothSidesUnitsAreStronger owner.";
+                if (OriginalAllSubtypesModel.IsOwner(item)) allSubtypesCount++;
+            }
+            if (allSubtypesCount > 1)
                 return "Duplicate original AllUnitsAllSubtypes owner.";
-            foreach (CombatRelicState relic in relics)
+            for (int i = 0; i < relics.Count; i++)
+            {
+                CombatRelicState relic = relics[i];
+                RelicValidationCache? self = relic.GetSelfValidation();
+                if (ReferenceEquals(self, RelicValidationCache.Valid)) continue;
+                if (self != null && !ReferenceEquals(self, RelicValidationCache.NeedsListCheck)) return self.Error;
+                string? error = ValidateRelicEntry(relic, relics, self == null);
+                if (error != null) return error;
+            }
+            return null;
+        }
+
+        private static string? ValidateRelicEntry(CombatRelicState relic, IReadOnlyList<CombatRelicState> relics, bool cacheSelf)
+        {
+            string? Fail(string message, bool sawListCheck)
+            {
+                if (cacheSelf)
+                    relic.SetSelfValidation(sawListCheck ? RelicValidationCache.NeedsListCheck : new RelicValidationCache(message));
+                return message;
+            }
             {
                 string? attackError = RelicStatusAttackModel.Validate(relic);
-                if (attackError != null) return attackError;
+                if (attackError != null) return Fail(attackError, false);
                 if (string.IsNullOrEmpty(relic.DataId) || string.IsNullOrEmpty(relic.AssetKey))
-                    return "Missing captured relic identity.";
+                    return Fail("Missing captured relic identity.", false);
                 string? bothSidesError = RelicBothSidesUnitsModel.Validate(relic);
-                if (bothSidesError != null) return bothSidesError;
+                if (bothSidesError != null) return Fail(bothSidesError, false);
                 string? endCombatError = RelicEndCombatModel.Validate(relic);
-                if (endCombatError != null) return endCombatError;
+                if (endCombatError != null) return Fail(endCombatError, false);
+                bool sawListCheck = false;
                 foreach (string effect in relic.EffectTypes)
                 {
                     // This RegionRun owner builds the deck before combat. Card
@@ -404,8 +494,11 @@ namespace MonsterTrain2Poju.Model
                     // The initial deck and active trial effects are already in the battle snapshot.
                     if (IsOriginalBattleSetupOwner(relic)) continue;
                     if (effect == StartingUnitDeckUpgradeModel.Effect && StartingUnitDeckUpgradeModel.IsOriginalOwner(relic)) continue;
-                    if (effect == GoldRewardModel.MultiplierEffect && GoldRewardModel.IsOriginalMultiplier(relic) &&
-                        relics.Count(owner => owner.DataId == relic.DataId) == 1) continue;
+                    if (effect == GoldRewardModel.MultiplierEffect && GoldRewardModel.IsOriginalMultiplier(relic))
+                    {
+                        sawListCheck = true;
+                        if (relics.Count(owner => owner.DataId == relic.DataId) == 1) continue;
+                    }
                     if (effect == OriginalAllSubtypesModel.Effect && OriginalAllSubtypesModel.IsOwner(relic) &&
                         relic.DisallowedInPlacementPhase == false) continue;
                     if (effect == RelicDeckPyreStatsModel.CardCopies && RelicDeckPyreStatsModel.IsOriginal(relic)) continue;
@@ -415,18 +508,37 @@ namespace MonsterTrain2Poju.Model
                     if (effect == RelicRandomFreezeModel.Effect) continue;
                     if (effect == RelicRandomHandUpgradeModel.Effect) continue;
                     if (effect is RelicRandomizedWavesModel.Shuffle or RelicRandomizedWavesModel.ForceBonusEnemy &&
-                        RelicRandomizedWavesModel.IsOriginal(relic) && relics.Count(RelicRandomizedWavesModel.IsOriginal) == 1) continue;
+                        RelicRandomizedWavesModel.IsOriginal(relic))
+                    {
+                        sawListCheck = true;
+                        if (relics.Count(RelicRandomizedWavesModel.IsOriginal) == 1) continue;
+                    }
                     if (effect == CampaignPurgeGoldModel.CanioEffect && CampaignPurgeGoldModel.IsOriginalCombatNoOp(relic)) continue;
-                    if (effect == RelicMoreTreasureUnitsModel.Effect && RelicMoreTreasureUnitsModel.IsOriginal(relic) &&
-                        relics.Count(RelicMoreTreasureUnitsModel.IsOriginal) == 1) continue;
-                    if (effect == RelicSkullCollectorsModel.Effect && RelicSkullCollectorsModel.IsOriginal(relic) &&
-                        relics.Count(RelicSkullCollectorsModel.IsOriginal) == 1) continue;
-                    if (effect == RelicSecondFloorEnemyOpeningModel.Effect && RelicSecondFloorEnemyOpeningModel.IsOriginal(relic) &&
-                        relics.Count(RelicSecondFloorEnemyOpeningModel.IsOriginal) == 1) continue;
-                    if (effect == AlwaysEmbeddedRoomsEffect && IsOriginalAlwaysEmbeddedRooms(relic) &&
-                        relics.Count(IsOriginalAlwaysEmbeddedRooms) == 1) continue;
-                    if (effect == EndlessEnemyBirthEffect && IsOriginalEndlessEnemyBirth(relic) &&
-                        relics.Count(IsOriginalEndlessEnemyBirth) == 1) continue;
+                    if (effect == RelicMoreTreasureUnitsModel.Effect && RelicMoreTreasureUnitsModel.IsOriginal(relic))
+                    {
+                        sawListCheck = true;
+                        if (relics.Count(RelicMoreTreasureUnitsModel.IsOriginal) == 1) continue;
+                    }
+                    if (effect == RelicSkullCollectorsModel.Effect && RelicSkullCollectorsModel.IsOriginal(relic))
+                    {
+                        sawListCheck = true;
+                        if (relics.Count(RelicSkullCollectorsModel.IsOriginal) == 1) continue;
+                    }
+                    if (effect == RelicSecondFloorEnemyOpeningModel.Effect && RelicSecondFloorEnemyOpeningModel.IsOriginal(relic))
+                    {
+                        sawListCheck = true;
+                        if (relics.Count(RelicSecondFloorEnemyOpeningModel.IsOriginal) == 1) continue;
+                    }
+                    if (effect == AlwaysEmbeddedRoomsEffect && IsOriginalAlwaysEmbeddedRooms(relic))
+                    {
+                        sawListCheck = true;
+                        if (relics.Count(IsOriginalAlwaysEmbeddedRooms) == 1) continue;
+                    }
+                    if (effect == EndlessEnemyBirthEffect && IsOriginalEndlessEnemyBirth(relic))
+                    {
+                        sawListCheck = true;
+                        if (relics.Count(IsOriginalEndlessEnemyBirth) == 1) continue;
+                    }
                     // Native IOverrideDraftRarityRelicEffect is consulted only by
                     // reward drafts. Its acquired deck is already in battle state.
                     if (effect == "RelicEffectOverrideCardDraftRarity") continue;
@@ -508,80 +620,90 @@ namespace MonsterTrain2Poju.Model
                     {
                         if (relic.DataId == PreventMonsterDamageOwnerId &&
                             relic.AssetKey == PreventMonsterDamageOwnerKey && relic.EffectTypes.Count == 1) continue;
-                        return "Missing or changed original monster damage prevention owner.";
+                        return Fail("Missing or changed original monster damage prevention owner.", sawListCheck);
                     }
                     if (effect == RelicPersistentMonsterHealthModel.Effect)
                     {
                         if (RelicPersistentMonsterHealthModel.IsOriginal(relic)) continue;
-                        return "Missing or changed original persistent monster health owner.";
+                        return Fail("Missing or changed original persistent monster health owner.", sawListCheck);
                     }
                     if (effect == DisableRoomPreview)
                     {
                         // The runtime exports this setting on every captured battle decision.
                         if (relic.DataId == DisableRoomPreviewOwnerId && relic.AssetKey == DisableRoomPreviewOwnerKey &&
                             relic.IsCovenant == false && relic.DisallowedInPlacementPhase == false && relic.EffectTypes.Count == 1) continue;
-                        return "Missing or changed original room preview setting owner.";
+                        return Fail("Missing or changed original room preview setting owner.", sawListCheck);
                     }
                     if (effect == DeploymentSummonBlock)
                     {
                         if (IsOriginalDeploymentSummonBlock(relic)) continue;
-                        return "Missing or changed original deployment summon restriction owner.";
+                        return Fail("Missing or changed original deployment summon restriction owner.", sawListCheck);
                     }
                     if (effect == RelicHandAndEmberModel.SuppressDiscardEffect)
                     {
+                        sawListCheck = true;
                         if (RelicHandAndEmberModel.OriginalHand(relic) && relics.Count(RelicHandAndEmberModel.OriginalHand) == 1) continue;
-                        return "Missing, changed or duplicate original hand discard mutator.";
+                        return Fail("Missing, changed or duplicate original hand discard mutator.", true);
                     }
                     if (effect == RelicHandAndEmberModel.SuppressBaseEnergyEffect ||
                         effect == RelicHandAndEmberModel.StartingRelicEffect && relic.DataId == RelicHandAndEmberModel.EmberOwnerId)
                     {
+                        sawListCheck = true;
                         if (RelicHandAndEmberModel.OriginalEmber(relic) && RelicHandAndEmberModel.SupportsEnergyOwner(relics)) continue;
-                        return "Missing or changed original opening Ember mutator or its acquired relic.";
+                        return Fail("Missing or changed original opening Ember mutator or its acquired relic.", true);
                     }
                     if (effect == BigMonstersEffect)
                     {
+                        sawListCheck = true;
                         if (IsOriginalBigMonsters(relic) && relics.Count(IsOriginalBigMonsters) == 1) continue;
-                        return "Missing, changed or duplicate original BigMonsters owner.";
+                        return Fail("Missing, changed or duplicate original BigMonsters owner.", true);
                     }
                     if (effect == LonelyRoomsEffect)
                     {
+                        sawListCheck = true;
                         if (IsOriginalLonelyRooms(relic) && relics.Count(IsOriginalLonelyRooms) == 1) continue;
-                        return "Missing, changed or duplicate original LonelyRooms owner.";
+                        return Fail("Missing, changed or duplicate original LonelyRooms owner.", true);
                     }
                     if (effect == RelicPercentageStatModel.UnhealedEffect)
                     {
+                        sawListCheck = true;
                         if (RelicPercentageStatModel.IsOriginalUnhealed(relic) &&
                             relics.Count(RelicPercentageStatModel.IsOriginalUnhealed) == 1) continue;
-                        return "Missing, changed or duplicate original unhealed percentage health owner.";
+                        return Fail("Missing, changed or duplicate original unhealed percentage health owner.", true);
                     }
                     if (effect == RelicShuffleUnitsModel.Effect)
                     {
+                        sawListCheck = true;
                         if (RelicShuffleUnitsModel.IsOriginal(relic) && relics.Count(RelicShuffleUnitsModel.IsOriginal) == 1) continue;
-                        return "Missing, changed or duplicate original ShuffleUnits owner.";
+                        return Fail("Missing, changed or duplicate original ShuffleUnits owner.", true);
                     }
                     if (effect == RelicSpellDamageMoveModel.Effect)
                     {
+                        sawListCheck = true;
                         if (RelicSpellDamageMoveModel.IsOriginal(relic) && relics.Count(RelicSpellDamageMoveModel.IsOriginal) == 1)
                             continue;
-                        return "Missing, changed or duplicate original spell-damage move owner.";
+                        return Fail("Missing, changed or duplicate original spell-damage move owner.", true);
                     }
                     if (effect == RelicPyreAbilityCooldownModel.Effect)
                     {
                         if (RelicPyreAbilityCooldownModel.IsOriginal(relic)) continue;
-                        return "Missing or changed original Pyre ability cooldown owner.";
+                        return Fail("Missing or changed original Pyre ability cooldown owner.", sawListCheck);
                     }
                     if (effect is RelicRandomSpellTargetsModel.Effect or RelicRandomSpellTargetsModel.DisableUndo)
                     {
                         if (RelicRandomSpellTargetsModel.IsOriginal(relic)) continue;
-                        return "Missing or changed original random spell targeting owner.";
+                        return Fail("Missing or changed original random spell targeting owner.", sawListCheck);
                     }
                     if (effect == ModifyCardHealingPower || effect == Null ||
                         effect == ChanceToDestroySelf || effect == BalatroBananaShake ||
                         effect == RelicSpawnStatusModel.FirstSpawnEffect) continue;
-                    if (effect != RelicPercentageStatModel.Effect && effect != AbilityIncant && effect != ModifyTriggerCount && effect != AddStatusOnSpawn && effect != AddStatusPerDevotionOnSpawn && effect != RemoveStatusOnSpawn && effect != AddStatusOnTeamSpawn && effect != AddStatusOnRoomEntry && effect != AddStatusOnUnitMovedUpDown && effect != AddStatusOnCorruption && effect != ChanceAddEffectAfterSpawn && effect != AddTempUpgrade && effect != ModifyTrait && effect != ModifyCardCostIfNoUpgrades && effect != AddTempUpgradeToHandCardsIfCheaper && effect != ModifyForgeUpgrade && effect != ModifyCardTypeCost && effect != ModifyFirstCardCostPerPile && effect != ModifyCardHealth && effect != ModifyCardHealthPerRarityType && effect != ModifyCharacterMaxHealthPerRarityType && effect != ModifyCharacterMaxHealthPerRarityTypeTrigger && effect != ModifyCardAttack && effect != ModifyAttackByStatus && effect != AddRemoveTempUpgradeOnUnitTrigger && effect != AddTempSoloUnitUpgradeStartOfTurn && effect != AddCardsNull && effect != ModifyCardMagicalPower && effect != ModifyCardMagicPowerOnCardPlayed && effect != AddStatusEffectOnDamage && effect != CardDrawOnCardPlay && effect != CopyCardOnCardPlay && effect != MonsterSpellTargeting && effect != ModifyRoomCapacityOnCardPlay && effect != ModifyCorruptionOnCardPlayed && effect != FirstRoomCardOnAllFloors && effect != RelicStartCombatAttachmentModel.Effect && effect != RelicShowtimeModel.Effect && effect != AddTrigger && effect != AddEffectOnStatusAdded && effect != AddStatusOnApplied && effect != AddStatusOnOtherStatusRemoved && effect != RelicStatusStackModel.MultiplierEffect && effect != ModifyStatusMagnitude && effect != RebalanceValor && effect != PreventStatusDecay && effect != EnergyAndCardDrawOnUnitSpawned && effect != ApplyCardUpgradeToHandEndOfTurnOnMoon && effect != RelicSoloUnitUpgradeModel.FrontRoomEffect && effect != ModifyCharacterAttackDamage && effect != ModifyCharacterMaxHealth && effect != AllDamageIsPiercing && effect != AdditionalForgePoints && effect != HealOnMoonPhase && effect != DamageOnMonsterSummoned && effect != DamageEnemyOnAscend && effect != DamageEnemyOnDescend && effect != RelicUnstableRebalanceModel.Effect && effect != RelicExpensiveCardUpgradeModel.Effect && !RelicResourceModel.IsEffect(effect)) return "Unmodeled relic effect " + effect + " on " + relic.AssetKey + ".";
+                    if (effect != RelicPercentageStatModel.Effect && effect != AbilityIncant && effect != ModifyTriggerCount && effect != AddStatusOnSpawn && effect != AddStatusPerDevotionOnSpawn && effect != RemoveStatusOnSpawn && effect != AddStatusOnTeamSpawn && effect != AddStatusOnRoomEntry && effect != AddStatusOnUnitMovedUpDown && effect != AddStatusOnCorruption && effect != ChanceAddEffectAfterSpawn && effect != AddTempUpgrade && effect != ModifyTrait && effect != ModifyCardCostIfNoUpgrades && effect != AddTempUpgradeToHandCardsIfCheaper && effect != ModifyForgeUpgrade && effect != ModifyCardTypeCost && effect != ModifyFirstCardCostPerPile && effect != ModifyCardHealth && effect != ModifyCardHealthPerRarityType && effect != ModifyCharacterMaxHealthPerRarityType && effect != ModifyCharacterMaxHealthPerRarityTypeTrigger && effect != ModifyCardAttack && effect != ModifyAttackByStatus && effect != AddRemoveTempUpgradeOnUnitTrigger && effect != AddTempSoloUnitUpgradeStartOfTurn && effect != AddCardsNull && effect != ModifyCardMagicalPower && effect != ModifyCardMagicPowerOnCardPlayed && effect != AddStatusEffectOnDamage && effect != CardDrawOnCardPlay && effect != CopyCardOnCardPlay && effect != MonsterSpellTargeting && effect != ModifyRoomCapacityOnCardPlay && effect != ModifyCorruptionOnCardPlayed && effect != FirstRoomCardOnAllFloors && effect != RelicStartCombatAttachmentModel.Effect && effect != RelicShowtimeModel.Effect && effect != AddTrigger && effect != AddEffectOnStatusAdded && effect != AddStatusOnApplied && effect != AddStatusOnOtherStatusRemoved && effect != RelicStatusStackModel.MultiplierEffect && effect != ModifyStatusMagnitude && effect != RebalanceValor && effect != PreventStatusDecay && effect != EnergyAndCardDrawOnUnitSpawned && effect != ApplyCardUpgradeToHandEndOfTurnOnMoon && effect != RelicSoloUnitUpgradeModel.FrontRoomEffect && effect != ModifyCharacterAttackDamage && effect != ModifyCharacterMaxHealth && effect != AllDamageIsPiercing && effect != AdditionalForgePoints && effect != HealOnMoonPhase && effect != DamageOnMonsterSummoned && effect != DamageEnemyOnAscend && effect != DamageEnemyOnDescend && effect != RelicUnstableRebalanceModel.Effect && effect != RelicExpensiveCardUpgradeModel.Effect && !RelicResourceModel.IsEffect(effect))
+                        return Fail("Unmodeled relic effect " + effect + " on " + relic.AssetKey + ".", sawListCheck);
                 }
-                string? error = RelicPercentageStatModel.Validate(relic) ?? RelicAfterSpawnChanceStatusModel.Validate(relic) ?? RelicStartCombatAttachmentModel.Validate(relic) ?? RelicCardModifierModel.Validate(relic) ?? RelicCardTypeCostModel.Validate(relic) ?? RelicCardHealthModel.Validate(relic) ?? RelicCardAttackModel.Validate(relic) ?? RelicUnitUpgradeTriggerModel.Validate(relic) ?? RelicSoloUnitUpgradeModel.Validate(relic) ?? RelicMagicPowerModel.Validate(relic) ?? RelicCardPlayMagicPowerModel.Validate(relic) ?? RelicCardDamageStatusModel.Validate(relic) ?? RelicCardPlayCorruptionModel.Validate(relic) ?? RelicCardPlayGoldOnExhaustModel.Validate(relic) ?? RelicCopyCardOnCardPlayModel.Validate(relic) ?? RelicMonsterSpellTargetingModel.Validate(relic) ?? RelicCheaperSpellUpgradeModel.Validate(relic) ?? RelicUnstableRebalanceModel.Validate(relic) ?? RelicCardDrawOnCardPlayModel.Validate(relic) ?? RelicCardPlayRoomCapacityModel.Validate(relic) ?? RelicRoomAttachmentReplicationModel.Validate(relic) ?? RelicSummonDamageModel.Validate(relic) ?? RelicFloorTransitionDamageModel.Validate(relic) ?? RelicSpawnStatusModel.Validate(relic) ?? RelicRoomEntryStatusModel.Validate(relic) ?? RelicCorruptionStatusModel.Validate(relic) ?? RelicCharacterTriggerModel.Validate(relic) ?? RelicStatusStackModel.Validate(relic) ?? RelicStatusMagnitudeModel.Validate(relic) ?? RelicStatusDecayModel.Validate(relic) ?? RelicForgePointModel.Validate(relic) ?? RelicMoonPhaseHealModel.Validate(relic) ?? RelicMoonPhaseStatusModel.Validate(relic) ?? RelicResourceModel.Validate(relic);
-                if (error != null) return error;
+                string? error = ValidateDetailsCached(relic);
+                if (error != null) return Fail(error, sawListCheck);
+                if (cacheSelf)
+                    relic.SetSelfValidation(sawListCheck ? RelicValidationCache.NeedsListCheck : RelicValidationCache.Valid);
             }
             return null;
         }

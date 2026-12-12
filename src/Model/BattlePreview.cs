@@ -71,9 +71,10 @@ namespace MonsterTrain2Poju.Model
                 }
                 foreach (CardInstanceState original in context.CardRegistry ?? context.CardInstances ?? Array.Empty<CardInstanceState>())
                 {
+                    if (original.PlayedRoomUnitIds == null) continue;
                     CardInstanceState? captured = from.FindCard(original.InstanceId);
                     IReadOnlyList<int>? cache = captured?.RawPlayedRoomUnitIds ?? captured?.PlayedRoomUnitIds;
-                    if (original.PlayedRoomUnitIds != null && cache != null)
+                    if (cache != null)
                     {
                         int[] restored = cache.Where(originalUnits.Contains).ToArray();
                         if (!restored.SequenceEqual(original.PlayedRoomUnitIds) || original.RawPlayedRoomUnitIds != null &&
@@ -209,8 +210,9 @@ namespace MonsterTrain2Poju.Model
                 CarryRoomCaches(preview.State.Context!);
                 foreach (CardInstanceState card in previewContext.CardRegistry ?? previewContext.CardInstances ?? Array.Empty<CardInstanceState>())
                 {
+                    if (card.PlayedRoomUnitIds == null) continue;
                     CardInstanceState? captured = preview.State.Context!.FindCard(card.InstanceId);
-                    if (card.PlayedRoomUnitIds != null && captured?.PlayedRoomUnitIds != null &&
+                    if (captured?.PlayedRoomUnitIds != null &&
                         (!card.PlayedRoomUnitIds.SequenceEqual(captured.PlayedRoomUnitIds) ||
                             card.RawPlayedRoomUnitIds != null && !card.RawPlayedRoomUnitIds.SequenceEqual(captured.RawPlayedRoomUnitIds!)))
                         previewContext = previewContext.WithCard(card.WithRoomCacheState(captured.PlayedRoomUnitIds, captured.RawPlayedRoomUnitIds));
@@ -239,9 +241,15 @@ namespace MonsterTrain2Poju.Model
                     previewContext = previewContext.WithEnchantments(preview.State!.Context!.Enchantments);
                     if (preview.State.Context.NextUnitId is int nextId) previewContext = previewContext.WithNextUnitId(nextId);
                     if (previewContext.CardRegistry != null && preview.State.Context.CardRegistry != null)
-                        previewContext = previewContext.WithCardRegistry(previewContext.CardRegistry.Concat(
-                            preview.State.Context.CardRegistry.Where(card => card.InstanceId >= firstPreviewCardId)).ToArray())
-                            .WithNextCardId(preview.State.Context.NextCardId);
+                    {
+                        IReadOnlyList<CardInstanceState> roomRegistry = preview.State.Context.CardRegistry;
+                        bool hasNewCards = roomRegistry.Count > 0 && roomRegistry[roomRegistry.Count - 1].InstanceId >= firstPreviewCardId;
+                        if (hasNewCards)
+                            previewContext = previewContext.WithCardRegistry(previewContext.CardRegistry.Concat(
+                                roomRegistry.Where(card => card.InstanceId >= firstPreviewCardId)).ToArray());
+                        if (preview.State.Context.NextCardId != previewContext.NextCardId)
+                            previewContext = previewContext.WithNextCardId(preview.State.Context.NextCardId);
+                    }
                 }
                 if (context.LifeLinks != null && previewPyre == null || preview.State.Units.Concat(preview.RetainedUnits)
                     .Any(unit => unit.Health <= 0 && (unit.EndsBattleOnDeath || unit.IsPyre))) break;
@@ -264,9 +272,13 @@ namespace MonsterTrain2Poju.Model
                 int[] removed = actors.Keys.Where(id => id >= firstPreviewId).Concat(unobservedPreviewIds).Distinct().ToArray();
                 if (previewContext.NextUnitId is int nextId) context = context.WithNextUnitId(nextId);
                 if (context.CardRegistry != null && previewContext.CardRegistry != null)
-                    context = context.WithCardRegistry(context.CardRegistry.Concat(
-                        PreviewBirthModel.RestoreSourceCards(previewContext, firstPreviewCardId, originalUnits)).ToArray())
-                        .WithNextCardId(previewContext.NextCardId);
+                {
+                    IReadOnlyList<CardInstanceState> restoredCards = PreviewBirthModel.RestoreSourceCards(previewContext, firstPreviewCardId, originalUnits);
+                    if (restoredCards.Count > 0)
+                        context = context.WithCardRegistry(context.CardRegistry.Concat(restoredCards).ToArray());
+                    if (previewContext.NextCardId != context.NextCardId)
+                        context = context.WithNextCardId(previewContext.NextCardId);
+                }
                 if (context.SpawnPoints != null && originalPoints?.NextPreviewCopyId.HasValue != true)
                     context = context.WithSpawnPoints(context.SpawnPoints.WithState(context.SpawnPoints.Groups, context.SpawnPoints.Units.Concat(
                         removed.Select(id => new UnitSpawnPointState(id, null, null, spawnedInPreview: true))).ToArray()));

@@ -648,10 +648,8 @@ namespace MonsterTrain2Poju.Model
                 ? CardPileModel.Add(pile, card) : pile).ToArray();
             context = context.WithOtherPiles(piles);
             // Native direct play removes the card from hand before queued effects execute.
-            context = new CombatContext(new CardCycleState(context.Cards.Hand.Where(item => item.InstanceId != card.InstanceId).ToArray(),
-                context.Cards.Draw, context.Cards.Discard, context.Cards.Rng, context.Cards.DrawModifier, context.Cards.ExternalInteractions, context.Cards.BonusDraw, context.Cards.NextDrawUpgrades, context.Cards.NextUpgradeReferenceId, context.Cards.DeckDrawDisabledThisTurn),
-                context.BattleRng, context.Gold, context.NextCardId, context.MaxHandSize, context.StatusRules, context.Statistics, context.CardInstances,
-                context.CardRegistry, context.AllScenarioBossesDead, context.NextAddedTemporaryUpgrades, context.OtherPiles, context.QueryFrame, context.KillCamActivated, context.MagicPower, context.IsolatedBattlePreview, context.EnergyState, context.RoomCapacities, context.AbilityCardCache, context.LastAbilityActivatorUnitId, context.PermanentlyDisabledAbilities, context.LastSpawnedUnitId, context.NextUnitId, context.SpawnPoints, context.SummonCatalog, context.Enchantments, context.PurifyBlockedTriggers, context.Relics, context.TriggerCounts, context.Resources, context.MixState, context.ConduitRetained, context.LifeLinks);
+            context = context.WithCards(new CardCycleState(context.Cards.Hand.Where(item => item.InstanceId != card.InstanceId).ToArray(),
+                context.Cards.Draw, context.Cards.Discard, context.Cards.Rng, context.Cards.DrawModifier, context.Cards.ExternalInteractions, context.Cards.BonusDraw, context.Cards.NextDrawUpgrades, context.Cards.NextUpgradeReferenceId, context.Cards.DeckDrawDisabledThisTurn));
             target = new RoomCombatState(target.RoomIndex, target.Deployment, target.Units, target.ExternalInteractions,
                 context, target.Preview, target.ActiveCompanionBossIds);
             if (context.FindCard(card.InstanceId)?.PlayedRoomUnitIds != null)
@@ -1338,11 +1336,9 @@ namespace MonsterTrain2Poju.Model
                 resolvedInstances = context.CardInstances?.Select(instance => instance.InstanceId == card.InstanceId && !skipNaturalDiscard
                     ? instance.OnDiscard(true, nativePlayedCost, suppressConsume) : instance).ToArray();
             }
-            context = new CombatContext(new CardCycleState(hand, context.Cards.Draw, discard, context.Cards.Rng,
-                context.Cards.DrawModifier, context.Cards.ExternalInteractions, context.Cards.BonusDraw, context.Cards.NextDrawUpgrades, context.Cards.NextUpgradeReferenceId, context.Cards.DeckDrawDisabledThisTurn), context.BattleRng,
-                context.Gold, context.NextCardId, context.MaxHandSize, context.StatusRules, statistics,
-                resolvedInstances, context.CardRegistry, context.AllScenarioBossesDead, context.NextAddedTemporaryUpgrades,
-                context.OtherPiles == null ? null : piles, context.QueryFrame?.With(runningCombat: !terminal), context.KillCamActivated, context.MagicPower, context.IsolatedBattlePreview, context.EnergyState, context.RoomCapacities, context.AbilityCardCache, context.LastAbilityActivatorUnitId, context.PermanentlyDisabledAbilities, context.LastSpawnedUnitId, context.NextUnitId, context.SpawnPoints, context.SummonCatalog, context.Enchantments, context.PurifyBlockedTriggers, context.Relics, context.TriggerCounts, context.Resources, context.MixState, context.ConduitRetained, context.LifeLinks);
+            context = context.FinishCardPlay(new CardCycleState(hand, context.Cards.Draw, discard, context.Cards.Rng,
+                context.Cards.DrawModifier, context.Cards.ExternalInteractions, context.Cards.BonusDraw, context.Cards.NextDrawUpgrades, context.Cards.NextUpgradeReferenceId, context.Cards.DeckDrawDisabledThisTurn),
+                statistics, resolvedInstances, piles, context.QueryFrame?.With(runningCombat: !terminal));
             if (!skipNaturalDiscard) context = ConduitModel.Discarded(context, card.InstanceId);
             if (summonedEndless && !terminal && !consumedOnPlay)
                 context = UnitStandbyModel.ReturnEndless(context, card.InstanceId);

@@ -32,28 +32,28 @@ namespace MonsterTrain2Poju.Model
     // Capture and model both canonicalize these without invoking the native mutating getters.
     public sealed class BattleStatistics
     {
-        public IReadOnlyList<CardStatisticValue> Values { get; }
-        public IReadOnlyList<int> TrackedCards { get; }
+        public IReadOnlyList<CardStatisticValue> Values { get; private set; }
+        public IReadOnlyList<int> TrackedCards { get; private set; }
         // Native deckStats keys; ownership alone does not create a cached entry.
         // Null preserves captures that projected the two memberships together.
-        public IReadOnlyList<int>? StoredCards { get; }
-        public IReadOnlyList<int>? DeckCards { get; }
-        public IReadOnlyList<CardPlayedCost> PlayedCosts { get; }
-        public IReadOnlyList<int> CardsPlayedThisTurn { get; }
+        public IReadOnlyList<int>? StoredCards { get; private set; }
+        public IReadOnlyList<int>? DeckCards { get; private set; }
+        public IReadOnlyList<CardPlayedCost> PlayedCosts { get; private set; }
+        public IReadOnlyList<int> CardsPlayedThisTurn { get; private set; }
         // CardManager history contains direct hand plays in MonsterTurn only.
         // CardStatistics.CardsPlayedThisTurn also counts abilities and free casts.
-        public IReadOnlyList<int>? HandCardsPlayedThisTurn { get; }
-        public IReadOnlyList<int>? HandCardsPlayedLastTurn { get; }
-        public IReadOnlyList<StatisticCount> SpawnedThisTurnPerFloor { get; }
-        public IReadOnlyList<StatisticCount> SpawnedThisBattlePerFloor { get; }
-        public IReadOnlyList<StatisticCount> SubtypesSpawnedThisTurn { get; }
-        public IReadOnlyList<StatisticCount> SubtypesSpawnedThisBattle { get; }
-        public int MonstersDeadThisTurn { get; }
-        public int MonstersDeadThisBattle { get; }
-        public int EnergyRemainingEndOfTurn { get; }
-        public int GoldStartOfThisTurn { get; }
-        public int LastAttackDamageDealt { get; }
-        public MonsterDamageStatistics? MonsterDamage { get; }
+        public IReadOnlyList<int>? HandCardsPlayedThisTurn { get; private set; }
+        public IReadOnlyList<int>? HandCardsPlayedLastTurn { get; private set; }
+        public IReadOnlyList<StatisticCount> SpawnedThisTurnPerFloor { get; private set; }
+        public IReadOnlyList<StatisticCount> SpawnedThisBattlePerFloor { get; private set; }
+        public IReadOnlyList<StatisticCount> SubtypesSpawnedThisTurn { get; private set; }
+        public IReadOnlyList<StatisticCount> SubtypesSpawnedThisBattle { get; private set; }
+        public int MonstersDeadThisTurn { get; private set; }
+        public int MonstersDeadThisBattle { get; private set; }
+        public int EnergyRemainingEndOfTurn { get; private set; }
+        public int GoldStartOfThisTurn { get; private set; }
+        public int LastAttackDamageDealt { get; private set; }
+        public MonsterDamageStatistics? MonsterDamage { get; private set; }
 
         public BattleStatistics(IReadOnlyList<CardStatisticValue> values, IReadOnlyList<CardPlayedCost> playedCosts,
             IReadOnlyList<int> cardsPlayedThisTurn, IReadOnlyList<StatisticCount> spawnedThisTurnPerFloor,
@@ -87,8 +87,16 @@ namespace MonsterTrain2Poju.Model
             Array.Empty<CardPlayedCost>(), Array.Empty<int>(), Array.Empty<StatisticCount>(), Array.Empty<StatisticCount>(),
             Array.Empty<StatisticCount>(), Array.Empty<StatisticCount>(), 0, 0, 0, gold, 0, deckCards: deckCards);
 
-        public int Value(int cardId, string type, string duration = "ThisTurn") =>
-            Values.FirstOrDefault(value => value.CardId == cardId && value.Type == type && value.Duration == duration)?.Value ?? 0;
+        public int Value(int cardId, string type, string duration = "ThisTurn")
+        {
+            for (int i = 0; i < Values.Count; i++)
+            {
+                CardStatisticValue value = Values[i];
+                if (value.CardId == cardId && value.Type == type && value.Duration == duration) return value.Value;
+                if (value.CardId > cardId) break;
+            }
+            return 0;
+        }
 
         public BattleStatistics Increment(int cardId, string type, int amount = 1, bool requireTrackedCard = false)
         {
@@ -121,23 +129,88 @@ namespace MonsterTrain2Poju.Model
         }
 
         public BattleStatistics TrackCards(IEnumerable<int> cards) => Copy(tracked: TrackedCards.Concat(cards).Distinct().ToArray());
-        internal BattleStatistics AddDeckCards(IEnumerable<int> cards) => DeckCards == null ? this :
-            new BattleStatistics(Values, PlayedCosts, CardsPlayedThisTurn, SpawnedThisTurnPerFloor, SpawnedThisBattlePerFloor,
-                SubtypesSpawnedThisTurn, SubtypesSpawnedThisBattle, MonstersDeadThisTurn, MonstersDeadThisBattle,
-                EnergyRemainingEndOfTurn, GoldStartOfThisTurn, LastAttackDamageDealt, TrackedCards,
-                DeckCards.Concat(cards).Distinct().ToArray(), StoredCards, HandCardsPlayedThisTurn, HandCardsPlayedLastTurn, MonsterDamage);
+        internal BattleStatistics AddDeckCards(IEnumerable<int> cards)
+        {
+            if (DeckCards == null) return this;
+            var copy = (BattleStatistics)MemberwiseClone();
+            copy.DeckCards = Array.AsReadOnly(DeckCards.Concat(cards).Distinct().OrderBy(id => id).ToArray());
+            return copy;
+        }
         public BattleStatistics RecordPlayedCard(int cardId) => Copy(played: CardsPlayedThisTurn.Concat(new[] { cardId }).ToArray());
         internal BattleStatistics RecordHandCardPlayed(int cardId) => HandCardsPlayedThisTurn == null ? this :
             Copy(handPlayed: HandCardsPlayedThisTurn.Concat(new[] { cardId }).ToArray());
-        public BattleStatistics WithPlayedCost(int cardId, int? cost) => Copy(costs: PlayedCosts.Where(value => value.CardId != cardId)
-            .Concat(cost == null ? Array.Empty<CardPlayedCost>() : new[] { new CardPlayedCost(cardId, cost.Value) }).ToArray());
+        public BattleStatistics WithPlayedCost(int cardId, int? cost)
+        {
+            if (cost == null)
+            {
+                bool found = false;
+                for (int i = 0; i < PlayedCosts.Count; i++)
+                    if (PlayedCosts[i].CardId == cardId) { found = true; break; }
+                if (!found) return this;
+            }
+            return Copy(costs: PlayedCosts.Where(value => value.CardId != cardId)
+                .Concat(cost == null ? Array.Empty<CardPlayedCost>() : new[] { new CardPlayedCost(cardId, cost.Value) }).ToArray());
+        }
         public BattleStatistics RefreshDeckAfterCardTerminal() => DeckCards == null ? this :
             RefreshOwnedCards(DeckCards);
-        internal BattleStatistics RemoveDeckCard(int cardId) => DeckCards == null || !DeckCards.Contains(cardId) ? this :
-            new BattleStatistics(Values, PlayedCosts, CardsPlayedThisTurn, SpawnedThisTurnPerFloor, SpawnedThisBattlePerFloor,
-                SubtypesSpawnedThisTurn, SubtypesSpawnedThisBattle, MonstersDeadThisTurn, MonstersDeadThisBattle,
-                EnergyRemainingEndOfTurn, GoldStartOfThisTurn, LastAttackDamageDealt, TrackedCards,
-                DeckCards.Where(id => id != cardId).ToArray(), StoredCards, HandCardsPlayedThisTurn, HandCardsPlayedLastTurn, MonsterDamage);
+        internal BattleStatistics RemoveDeckCard(int cardId)
+        {
+            if (DeckCards == null || !DeckCards.Contains(cardId)) return this;
+            var copy = (BattleStatistics)MemberwiseClone();
+            copy.DeckCards = Array.AsReadOnly(DeckCards.Where(id => id != cardId).ToArray());
+            return copy;
+        }
+        internal BattleStatistics WithOwnedCards(IReadOnlyList<CardInstanceState> sortedCards)
+        {
+            if (StoredCards == null) return this;
+            // StoredCards and TrackedCards are strictly increasing; sortedCards is
+            // sorted ascending by InstanceId. Merge-compare without allocations first.
+            int si = 0, ci = 0, ti = 0;
+            int sCount = StoredCards.Count, cCount = sortedCards.Count, tCount = TrackedCards.Count;
+            bool equal = true;
+            while (si < sCount || ci < cCount)
+            {
+                int next;
+                if (si < sCount && (ci >= cCount || StoredCards[si] < sortedCards[ci].InstanceId))
+                    next = StoredCards[si++];
+                else if (ci < cCount && (si >= sCount || sortedCards[ci].InstanceId < StoredCards[si]))
+                {
+                    next = sortedCards[ci++].InstanceId;
+                    while (ci < cCount && sortedCards[ci].InstanceId == next) ci++;
+                }
+                else
+                {
+                    next = StoredCards[si++];
+                    ci++;
+                    while (ci < cCount && sortedCards[ci].InstanceId == next) ci++;
+                }
+                if (ti >= tCount || TrackedCards[ti++] != next) { equal = false; break; }
+            }
+            if (equal && ti == tCount) return this;
+            var merged = new List<int>(sCount + cCount);
+            si = 0; ci = 0;
+            while (si < sCount || ci < cCount)
+            {
+                int next;
+                if (si < sCount && (ci >= cCount || StoredCards[si] < sortedCards[ci].InstanceId))
+                    next = StoredCards[si++];
+                else if (ci < cCount && (si >= sCount || sortedCards[ci].InstanceId < StoredCards[si]))
+                {
+                    next = sortedCards[ci++].InstanceId;
+                    while (ci < cCount && sortedCards[ci].InstanceId == next) ci++;
+                }
+                else
+                {
+                    next = StoredCards[si++];
+                    ci++;
+                    while (ci < cCount && sortedCards[ci].InstanceId == next) ci++;
+                }
+                merged.Add(next);
+            }
+            var copy = (BattleStatistics)MemberwiseClone();
+            copy.TrackedCards = Array.AsReadOnly(merged.ToArray());
+            return copy;
+        }
         internal BattleStatistics WithOwnedCards(IEnumerable<int> cards)
         {
             if (StoredCards == null) return this;
@@ -168,12 +241,43 @@ namespace MonsterTrain2Poju.Model
         internal BattleStatistics RecordMonsterDamage(int amount, int friendlyAmount, IEnumerable<int> ownedCards) =>
             MonsterDamage == null || amount <= 0 && friendlyAmount <= 0 ? this :
             Copy(monsterDamage: MonsterDamage.Increment(amount, friendlyAmount)).RefreshOwnedCards(ownedCards);
-        internal BattleStatistics RetainPreviewQueries(BattleStatistics preview) => Copy(
-            // Native preview restores actors, but GetStatValue's deckStats refresh
-            // and the last-attack scalar are shared with the live battle.
-            values: preview.StoredCards == null ? Values : Values.Where(value => preview.StoredCards.Contains(value.CardId)).ToArray(),
-            tracked: preview.StoredCards == null ? TrackedCards : TrackedCards.Concat(preview.StoredCards).Distinct().ToArray(),
-            stored: preview.StoredCards, lastDamage: preview.LastAttackDamageDealt);
+        private static bool ContainsSorted(IReadOnlyList<int> sorted, int target)
+        {
+            int low = 0, high = sorted.Count - 1;
+            while (low <= high)
+            {
+                int mid = low + ((high - low) >> 1);
+                int current = sorted[mid];
+                if (current == target) return true;
+                if (current < target) low = mid + 1;
+                else high = mid - 1;
+            }
+            return false;
+        }
+        internal BattleStatistics RetainPreviewQueries(BattleStatistics preview)
+        {
+            if (preview.StoredCards == null)
+                return preview.LastAttackDamageDealt == LastAttackDamageDealt ? this : Copy(lastDamage: preview.LastAttackDamageDealt);
+            bool valuesUnchanged = true;
+            for (int i = 0; i < Values.Count; i++)
+                if (!ContainsSorted(preview.StoredCards, Values[i].CardId)) { valuesUnchanged = false; break; }
+            bool trackedUnchanged = true;
+            for (int i = 0; i < preview.StoredCards.Count; i++)
+                if (!ContainsSorted(TrackedCards, preview.StoredCards[i])) { trackedUnchanged = false; break; }
+            bool storedUnchanged = StoredCards != null && StoredCards.Count == preview.StoredCards.Count;
+            if (storedUnchanged)
+                for (int i = 0; i < StoredCards!.Count; i++)
+                    if (StoredCards[i] != preview.StoredCards[i]) { storedUnchanged = false; break; }
+            if (valuesUnchanged && trackedUnchanged && storedUnchanged && preview.LastAttackDamageDealt == LastAttackDamageDealt)
+                return this;
+            return Copy(
+                // Native preview restores actors, but GetStatValue's deckStats refresh
+                // and the last-attack scalar are shared with the live battle.
+                values: valuesUnchanged ? null : Values.Where(value => ContainsSorted(preview.StoredCards, value.CardId)).ToArray(),
+                tracked: trackedUnchanged ? null : TrackedCards.Concat(preview.StoredCards).Distinct().ToArray(),
+                stored: storedUnchanged ? null : preview.StoredCards,
+                lastDamage: preview.LastAttackDamageDealt);
+        }
         internal BattleStatistics ClearHandPlayHistory() => Copy(
             handPlayed: HandCardsPlayedThisTurn == null ? null : Array.Empty<int>(),
             handLast: HandCardsPlayedLastTurn == null ? null : Array.Empty<int>());
@@ -205,14 +309,30 @@ namespace MonsterTrain2Poju.Model
             int? deadTurn = null, int? deadBattle = null, int? energy = null, int? gold = null, int? lastDamage = null,
             IReadOnlyList<CardPlayedCost>? costs = null, IReadOnlyList<int>? stored = null,
             IReadOnlyList<int>? handPlayed = null, IReadOnlyList<int>? handLast = null,
-            MonsterDamageStatistics? monsterDamage = null) =>
-            new BattleStatistics(values ?? Values, costs ?? PlayedCosts, played ?? CardsPlayedThisTurn,
-                turnFloors ?? SpawnedThisTurnPerFloor, battleFloors ?? SpawnedThisBattlePerFloor,
-                turnSubtypes ?? SubtypesSpawnedThisTurn, battleSubtypes ?? SubtypesSpawnedThisBattle,
-                deadTurn ?? MonstersDeadThisTurn, deadBattle ?? MonstersDeadThisBattle,
-                energy ?? EnergyRemainingEndOfTurn, gold ?? GoldStartOfThisTurn, lastDamage ?? LastAttackDamageDealt,
-                tracked ?? TrackedCards, DeckCards, stored ?? StoredCards,
-                handPlayed ?? HandCardsPlayedThisTurn, handLast ?? HandCardsPlayedLastTurn, monsterDamage ?? MonsterDamage);
+            MonsterDamageStatistics? monsterDamage = null)
+        {
+            var copy = (BattleStatistics)MemberwiseClone();
+            if (values != null)
+                copy.Values = Array.AsReadOnly(values.Where(value => value.Value != 0).OrderBy(value => value.CardId)
+                    .ThenBy(value => value.Duration, StringComparer.Ordinal).ThenBy(value => value.Type, StringComparer.Ordinal).ToArray());
+            if (costs != null) copy.PlayedCosts = Array.AsReadOnly(costs.OrderBy(value => value.CardId).ToArray());
+            if (played != null) copy.CardsPlayedThisTurn = Array.AsReadOnly(played.ToArray());
+            if (turnFloors != null) copy.SpawnedThisTurnPerFloor = Counts(turnFloors);
+            if (battleFloors != null) copy.SpawnedThisBattlePerFloor = Counts(battleFloors);
+            if (turnSubtypes != null) copy.SubtypesSpawnedThisTurn = Counts(turnSubtypes);
+            if (battleSubtypes != null) copy.SubtypesSpawnedThisBattle = Counts(battleSubtypes);
+            if (deadTurn.HasValue) copy.MonstersDeadThisTurn = deadTurn.Value;
+            if (deadBattle.HasValue) copy.MonstersDeadThisBattle = deadBattle.Value;
+            if (energy.HasValue) copy.EnergyRemainingEndOfTurn = energy.Value;
+            if (gold.HasValue) copy.GoldStartOfThisTurn = gold.Value;
+            if (lastDamage.HasValue) copy.LastAttackDamageDealt = lastDamage.Value;
+            if (tracked != null) copy.TrackedCards = Array.AsReadOnly(tracked.Distinct().OrderBy(id => id).ToArray());
+            if (stored != null) copy.StoredCards = Array.AsReadOnly(stored.Distinct().OrderBy(id => id).ToArray());
+            if (handPlayed != null) copy.HandCardsPlayedThisTurn = Array.AsReadOnly(handPlayed.ToArray());
+            if (handLast != null) copy.HandCardsPlayedLastTurn = Array.AsReadOnly(handLast.ToArray());
+            if (monsterDamage != null) copy.MonsterDamage = monsterDamage;
+            return copy;
+        }
 
         private static IReadOnlyList<StatisticCount> Counts(IReadOnlyList<StatisticCount> values) =>
             Array.AsReadOnly(values.Where(value => value.Value != 0).OrderBy(value => value.Key, StringComparer.Ordinal).ToArray());

@@ -40,6 +40,7 @@ namespace MonsterTrain2Poju.Model
 
         internal static string? Validate(CombatRelicState relic)
         {
+            if (ReferenceEquals(relic.GetDetailValidation(), RelicValidationCache.Valid)) return null;
             int[] indices = relic.EffectTypes.Select((type, index) => new { type, index })
                 .Where(item => item.type is RelicModel.ModifyStatusMagnitude or RelicModel.RebalanceValor)
                 .Select(item => item.index).ToArray();

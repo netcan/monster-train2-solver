@@ -70,7 +70,8 @@ namespace MonsterTrain2Poju.Model
                             ? (count == 1 ? deployableAlternates : index == 1 && deployableAlternates.Length > 1 ? deployableAlternates.Skip(1).ToArray() : null)
                             : null;
                         results[index] = BattlePlanner.PlanCore(source, keys.Key, branchOptions, null, cancellationToken, true, earlyStop,
-                            tryBossTargetAlternate: tryBossTargetAlternate, secondaryDeploymentRooms: secondaryRooms);
+                            tryBossTargetAlternate: tryBossTargetAlternate, secondaryDeploymentRooms: secondaryRooms,
+                            includeSharedBaselines: index == 0);
                     }
                 }
                 catch (Exception error) { errors[index] = error; }
@@ -89,6 +90,10 @@ namespace MonsterTrain2Poju.Model
             Exception[] failures = errors.Where(error => error != null).Cast<Exception>().ToArray();
             if (failures.Length > 0) throw new AggregateException("Background battle search failed.", failures);
             BattlePlanResult best = SelectBest(results);
+            double? policyBaseline = best.UsedShorterHorizon ? null :
+                best.PolicyBaselineScore ?? results
+                    .Where(result => result.PolicyBaselineScore.HasValue && best.Score <= result.PolicyBaselineScore.Value)
+                    .Select(result => result.PolicyBaselineScore).Min();
             return new BattlePlanResult(best.State, best.Outcome, best.Steps, best.Score, best.TurnsCompleted,
                 results.Sum(result => result.ExpandedNodes), results.Sum(result => result.DuplicateStates),
                 results.Sum(result => result.BeamPruned), watch.Elapsed,
@@ -96,7 +101,7 @@ namespace MonsterTrain2Poju.Model
                 results.Any(result => result.ReachedNodeLimit), results.Any(result => result.ReachedActionLimit),
                 best.CompletedHorizon, results.SelectMany(result => result.UnsupportedAttempts)
                     .GroupBy(attempt => attempt.Reason, StringComparer.Ordinal).Select(group => group.First()).ToArray(),
-                best.PolicyBaselineScore, best.RequestedTurns, best.UsedShorterHorizon, best.SearchedToBattleEnd,
+                policyBaseline, best.RequestedTurns, best.UsedShorterHorizon, best.SearchedToBattleEnd,
                 results.Any(result => result.ReachedStepLimit), best.MaxSteps,
                 results.SelectMany(result => result.WorkerThreadIds).Distinct().ToArray(),
                 BattleSearchMetrics.Sum(results.Select(result => result.SearchMetrics)),

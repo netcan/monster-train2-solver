@@ -38,6 +38,7 @@ namespace MonsterTrain2Poju.Model
     {
         private static string? ValidateDefinitions(CombatRelicState relic)
         {
+            if (ReferenceEquals(relic.GetDetailValidation(), RelicValidationCache.Valid)) return null;
             int[] indices = relic.EffectTypes.Select((type, index) => new { type, index })
                 .Where(item => item.type == RelicModel.PreventStatusDecay).Select(item => item.index).ToArray();
             if (!indices.SequenceEqual((relic.StatusDecays ?? Array.Empty<RelicStatusDecay>()).Select(rule => rule.EffectIndex)))
@@ -50,6 +51,7 @@ namespace MonsterTrain2Poju.Model
 
         internal static string? Validate(CombatRelicState relic)
         {
+            if (ReferenceEquals(relic.GetDetailValidation(), RelicValidationCache.Valid)) return null;
             string? error = ValidateDefinitions(relic);
             if (error != null) return error;
             // Other status families also consume or mark stacks on trigger/card

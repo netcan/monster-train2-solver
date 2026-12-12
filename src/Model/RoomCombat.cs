@@ -103,54 +103,61 @@ namespace MonsterTrain2Poju.Model
             source.IsBeingRemoved, source.HasStatisticsListener, source.PendingStatisticsCardId, source.IsSacrifice,
             source.StatisticsListenerOnce, source.IsDespawned, source.IsDestroyed) { PreviewPrimary = previewPrimary; }
         internal UnitDeathState WithPreviewPrimary(CombatUnit? primary) => new UnitDeathState(this, primary);
-        internal UnitDeathState WithLifecycle(bool? despawned, bool? destroyed) => new UnitDeathState(HasFinishedDying,
-            IsBeingRemoved, HasStatisticsListener, PendingStatisticsCardId, IsSacrifice, StatisticsListenerOnce, despawned, destroyed)
-                .WithPreviewPrimary(PreviewPrimary);
+        internal UnitDeathState WithLifecycle(bool? despawned, bool? destroyed) =>
+            despawned == IsDespawned && destroyed == IsDestroyed ? this :
+            new UnitDeathState(HasFinishedDying,
+                IsBeingRemoved, HasStatisticsListener, PendingStatisticsCardId, IsSacrifice, StatisticsListenerOnce, despawned, destroyed)
+                    .WithPreviewPrimary(PreviewPrimary);
     }
 
     public sealed class CombatUnit
     {
+        private static readonly IReadOnlyList<string> EmptyStrings = Array.AsReadOnly(Array.Empty<string>());
+        private static readonly IReadOnlyList<int> EmptyInts = Array.AsReadOnly(Array.Empty<int>());
+        private static readonly IReadOnlyList<CombatTrigger> EmptyTriggers = Array.AsReadOnly(Array.Empty<CombatTrigger>());
+        private static readonly IReadOnlyList<CombatStatus> EmptyStatuses = Array.AsReadOnly(Array.Empty<CombatStatus>());
+
         public int Id { get; }
         public string AssetKey { get; }
         public CombatTeam Team { get; }
-        public int BaseAttack { get; }
+        public int BaseAttack { get; private set; }
         internal int AttackBeforeStatuses => Modifiers == null ? BaseAttack : unchecked(Modifiers.AttackDamage + Modifiers.DamageBuff);
         internal int AttackFromStatuses => Modifiers?.DamageBuffFromStatusEffects ??
             unchecked(StatusAmount("buff") + StatusAmount("valor") + StatusAmount("mass") - StatusAmount("debuff"));
         public int Attack => UnitAttackOverrideModel.Resolve(Statuses, MaxHealth) ?? RelicLateAttackModel.Apply(this, unchecked(AttackBeforeStatuses + AttackFromStatuses +
             RelicStatusAttackModel.AdditionalAttack(Modifiers?.StatusAttackModifiers, Team, Statuses)));
-        public int Health { get; }
-        public int MaxHealth { get; }
-        public bool CanAttack { get; }
+        public int Health { get; private set; }
+        public int MaxHealth { get; private set; }
+        public bool CanAttack { get; private set; }
         public bool IsPyre { get; }
-        public bool EndsBattleOnDeath { get; }
-        public IReadOnlyList<CombatStatus> Statuses { get; }
+        public bool EndsBattleOnDeath { get; private set; }
+        public IReadOnlyList<CombatStatus> Statuses { get; private set; }
         // Native dictionary entries, in insertion order, including zero stacks.
         // Null marks a legacy capture that cannot prove status-presence queries.
-        public IReadOnlyList<CombatStatus>? StatusRegistry { get; }
-        public IReadOnlyList<CombatTrigger> Triggers { get; }
+        public IReadOnlyList<CombatStatus>? StatusRegistry { get; private set; }
+        public IReadOnlyList<CombatTrigger> Triggers { get; private set; }
         public int SpawnerCardId { get; }
         public int Size { get; }
-        public IReadOnlyList<string> StatusImmunities { get; }
+        public IReadOnlyList<string> StatusImmunities { get; private set; }
         public IReadOnlyList<string> Subtypes { get; }
-        public UnitModifiers? Modifiers { get; }
+        public UnitModifiers? Modifiers { get; private set; }
         public bool? IsBoss { get; }
         // Null denotes a legacy capture without relationship state; zero is known-none.
-        public int? LastAttackerId { get; }
-        public int? LastFeederId { get; }
-        public IReadOnlyList<int>? EquipmentCards { get; }
-        public int? NextTriggerId { get; }
+        public int? LastAttackerId { get; private set; }
+        public int? LastFeederId { get; private set; }
+        public IReadOnlyList<int>? EquipmentCards { get; private set; }
+        public int? NextTriggerId { get; private set; }
         public UnitAbilityState? Ability { get; }
-        public StatusDictionaryState? StatusDictionary { get; }
+        public StatusDictionaryState? StatusDictionary { get; private set; }
         public UnitAbilityRules? AbilityRules { get; }
         public HordeBaseStats? HordeDefinition { get; }
         public bool? IsSpawning { get; }
-        public int? SacrificeCardId { get; }
-        public UnitDeathState? DeathState { get; }
-        public UnitBumpRules? BumpRules { get; }
-        public int? MoonPhaseMask { get; }
+        public int? SacrificeCardId { get; private set; }
+        public UnitDeathState? DeathState { get; private set; }
+        public UnitBumpRules? BumpRules { get; private set; }
+        public int? MoonPhaseMask { get; private set; }
         // Null denotes an uncaptured history; fresh tracked births start at zero.
-        public UnitDamageHistory? DamageHistory { get; }
+        public UnitDamageHistory? DamageHistory { get; private set; }
         public int Attacks => AttackCount(Statuses);
 
         internal static int AttackCount(IEnumerable<CombatStatus> statuses)
@@ -196,79 +203,150 @@ namespace MonsterTrain2Poju.Model
             CanAttack = canAttack;
             IsPyre = isPyre;
             EndsBattleOnDeath = endsBattleOnDeath;
-            Statuses = Array.AsReadOnly(statuses.Where(item => item.Stacks > 0)
-                .OrderBy(item => item.Id, StringComparer.Ordinal).ToArray());
+            Statuses = CanonicalizeStatuses(statuses);
             StatusRegistry = statusRegistry == null ? null : Array.AsReadOnly(MergeStatusRegistry(statusRegistry, statuses));
             StatusDictionary = StatusRegistry == null ? statusDictionary : statusDictionary?.Sync(StatusRegistry);
-            if (StatusDictionary != null && StatusRegistry != null) StatusRegistry = Array.AsReadOnly(StatusDictionary.Order(StatusRegistry));
-            Triggers = Array.AsReadOnly((triggers ?? Array.Empty<CombatTrigger>()).ToArray());
+            if (StatusDictionary != null && StatusRegistry != null && !StatusDictionary.IsOrdered(StatusRegistry))
+                StatusRegistry = Array.AsReadOnly(StatusDictionary.Order(StatusRegistry));
+            Triggers = triggers == null || triggers.Count == 0 ? EmptyTriggers : Array.AsReadOnly(triggers.ToArray());
             SpawnerCardId = spawnerCardId;
             Size = size;
-            StatusImmunities = Array.AsReadOnly((statusImmunities ?? Array.Empty<string>())
-                .Concat(Statuses.Any(status => status.Id == "relentless") ? new[] { "rooted" } : Array.Empty<string>())
-                .Concat(Statuses.Any(status => status.Id == "cardless") ? new[] { "endless" } : Array.Empty<string>())
-                .Distinct().OrderBy(id => id, StringComparer.Ordinal).ToArray());
-            Subtypes = Array.AsReadOnly((subtypes ?? Array.Empty<string>()).ToArray());
+            StatusImmunities = BuildStatusImmunities(statusImmunities, Statuses);
+            Subtypes = subtypes == null || subtypes.Count == 0 ? EmptyStrings : Array.AsReadOnly(subtypes.ToArray());
             Modifiers = modifiers;
             IsBoss = isBoss;
         }
 
-        internal CombatStatus? Status(string id) => Statuses.FirstOrDefault(item => item.Id == id);
-        internal CombatStatus? RegisteredStatus(string id) => StatusRegistry?.FirstOrDefault(item => item.Id == id) ?? Status(id);
+        private static IReadOnlyList<CombatStatus> CanonicalizeStatuses(IReadOnlyList<CombatStatus> statuses)
+        {
+            int positive = 0;
+            for (int i = 0; i < statuses.Count; i++)
+                if (statuses[i].Stacks > 0) positive++;
+            if (positive == 0) return EmptyStatuses;
+            var arr = new CombatStatus[positive];
+            int dst = 0;
+            for (int i = 0; i < statuses.Count; i++)
+                if (statuses[i].Stacks > 0) arr[dst++] = statuses[i];
+            if (positive > 1)
+                Array.Sort(arr, static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
+            return Array.AsReadOnly(arr);
+        }
+
+        private static IReadOnlyList<string> BuildStatusImmunities(IReadOnlyList<string>? statusImmunities, IReadOnlyList<CombatStatus> statuses)
+        {
+            bool hasRelentless = false, hasCardless = false;
+            for (int i = 0; i < statuses.Count; i++)
+            {
+                string id = statuses[i].Id;
+                if (id == "relentless") hasRelentless = true;
+                else if (id == "cardless") hasCardless = true;
+            }
+            if ((statusImmunities == null || statusImmunities.Count == 0) && !hasRelentless && !hasCardless)
+                return EmptyStrings;
+            return Array.AsReadOnly((statusImmunities ?? Array.Empty<string>())
+                .Concat(hasRelentless ? new[] { "rooted" } : Array.Empty<string>())
+                .Concat(hasCardless ? new[] { "endless" } : Array.Empty<string>())
+                .Distinct().OrderBy(id => id, StringComparer.Ordinal).ToArray());
+        }
+
+        private CombatUnit Copy() => (CombatUnit)MemberwiseClone();
+
+        internal CombatStatus? Status(string id)
+        {
+            for (int i = 0; i < Statuses.Count; i++)
+                if (Statuses[i].Id == id) return Statuses[i];
+            return null;
+        }
+        internal CombatStatus? RegisteredStatus(string id)
+        {
+            if (StatusRegistry != null)
+            {
+                for (int i = 0; i < StatusRegistry.Count; i++)
+                    if (StatusRegistry[i].Id == id) return StatusRegistry[i];
+            }
+            return Status(id);
+        }
         public int? CountUniqueStatusDefinitions() => StatusRegistry?.Count;
         public int? CountUniqueVisibleStatuses()
         {
-            if (StatusRegistry == null || StatusRegistry.Any(status => !status.Hidden.HasValue || status.DisplayCategory == null)) return null;
-            return StatusRegistry.Count(status => status.Hidden == false &&
-                (status.DisplayCategory == "Positive" || status.DisplayCategory == "Negative"));
+            if (StatusRegistry == null) return null;
+            int visible = 0;
+            for (int i = 0; i < StatusRegistry.Count; i++)
+            {
+                CombatStatus status = StatusRegistry[i];
+                if (!status.Hidden.HasValue || status.DisplayCategory == null) return null;
+                if (status.Hidden == false && (status.DisplayCategory == "Positive" || status.DisplayCategory == "Negative"))
+                    visible++;
+            }
+            return visible;
         }
-        internal CombatUnit WithDamageHistory(UnitDamageHistory history) => new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers, IsBoss, LastAttackerId, StatusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState, BumpRules, LastFeederId, MoonPhaseMask, history);
-        internal CombatUnit WithHealth(int health) => new CombatUnit(Id, AssetKey, Team, BaseAttack, health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers, IsBoss, LastAttackerId, StatusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState, BumpRules, LastFeederId, MoonPhaseMask, damageHistory: DamageHistory);
-        internal CombatUnit WithHealthAndMaxHealth(int health, int maxHealth) => new CombatUnit(Id, AssetKey, Team,
-            BaseAttack, health, maxHealth, CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId,
-            Size, StatusImmunities, Subtypes, Modifiers, IsBoss, LastAttackerId, StatusRegistry, EquipmentCards,
-            NextTriggerId, Ability, StatusDictionary, AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId,
-            DeathState, BumpRules, LastFeederId, MoonPhaseMask, damageHistory: DamageHistory);
-        internal CombatUnit WithMoonPhaseMask(int mask, bool reset = false, bool initialize = false) => new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers, IsBoss, LastAttackerId, StatusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState, BumpRules, LastFeederId,
-            MoonPhaseMask.HasValue || initialize ? (reset ? 0 : (MoonPhaseMask ?? 0) & ~3) | (mask & 3) : (int?)null, damageHistory: DamageHistory);
-        internal CombatUnit WithSacrifice(int cardId, bool markSacrifice = true) => new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers, IsBoss, LastAttackerId, StatusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, cardId, DeathState == null || !markSacrifice ? DeathState : new UnitDeathState(
-                DeathState.HasFinishedDying, DeathState.IsBeingRemoved, DeathState.HasStatisticsListener,
-                DeathState.PendingStatisticsCardId, DeathState.IsSacrifice.HasValue ? true : (bool?)null, DeathState.StatisticsListenerOnce,
-                DeathState.IsDespawned, DeathState.IsDestroyed).WithPreviewPrimary(DeathState.PreviewPrimary), bumpRules: BumpRules, lastFeederId: LastFeederId, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
-
-        internal CombatUnit WithDeathState(UnitDeathState state) => new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers, IsBoss, LastAttackerId, StatusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, state.WithLifecycle(
+        internal CombatUnit WithDamageHistory(UnitDamageHistory history)
+        {
+            var copy = Copy();
+            copy.DamageHistory = history;
+            return copy;
+        }
+        internal CombatUnit WithHealth(int health)
+        {
+            if (health == Health) return this;
+            var copy = Copy();
+            copy.Health = health;
+            return copy;
+        }
+        internal CombatUnit WithHealthAndMaxHealth(int health, int maxHealth)
+        {
+            if (health == Health && maxHealth == MaxHealth) return this;
+            var copy = Copy();
+            copy.Health = health;
+            copy.MaxHealth = maxHealth;
+            return copy;
+        }
+        internal CombatUnit WithMoonPhaseMask(int mask, bool reset = false, bool initialize = false)
+        {
+            int? next = MoonPhaseMask.HasValue || initialize ? (reset ? 0 : (MoonPhaseMask ?? 0) & ~3) | (mask & 3) : (int?)null;
+            if (next == MoonPhaseMask) return this;
+            var copy = Copy();
+            copy.MoonPhaseMask = next;
+            return copy;
+        }
+        internal CombatUnit WithSacrifice(int cardId, bool markSacrifice = true)
+        {
+            var copy = Copy();
+            copy.SacrificeCardId = cardId;
+            if (DeathState != null && markSacrifice)
+                copy.DeathState = new UnitDeathState(
+                    DeathState.HasFinishedDying, DeathState.IsBeingRemoved, DeathState.HasStatisticsListener,
+                    DeathState.PendingStatisticsCardId, DeathState.IsSacrifice.HasValue ? true : (bool?)null, DeathState.StatisticsListenerOnce,
+                    DeathState.IsDespawned, DeathState.IsDestroyed).WithPreviewPrimary(DeathState.PreviewPrimary);
+            return copy;
+        }
+        internal CombatUnit WithDeathState(UnitDeathState state)
+        {
+            var copy = Copy();
+            copy.DeathState = state.WithLifecycle(
                 state.IsDespawned ?? DeathState?.IsDespawned, state.IsDestroyed ?? DeathState?.IsDestroyed)
-                    .WithPreviewPrimary(state.PreviewPrimary ?? DeathState?.PreviewPrimary), bumpRules: BumpRules, lastFeederId: LastFeederId, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
-        internal CombatUnit WithTriggers(IReadOnlyList<CombatTrigger> triggers) => new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers, IsBoss, LastAttackerId, StatusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState, bumpRules: BumpRules, lastFeederId: LastFeederId, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
-        internal CombatUnit WithTriggerAllocation(IReadOnlyList<CombatTrigger> triggers, int nextTriggerId) => new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers, IsBoss, LastAttackerId, StatusRegistry, EquipmentCards, nextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState, bumpRules: BumpRules, lastFeederId: LastFeederId, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
-
-        internal CombatUnit WithBumpRules(UnitBumpRules rules) => new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers, IsBoss, LastAttackerId, StatusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState, bumpRules: rules,
-            lastFeederId: LastFeederId, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
-
+                    .WithPreviewPrimary(state.PreviewPrimary ?? DeathState?.PreviewPrimary);
+            return copy;
+        }
+        internal CombatUnit WithTriggers(IReadOnlyList<CombatTrigger> triggers)
+        {
+            var copy = Copy();
+            copy.Triggers = triggers == null || triggers.Count == 0 ? EmptyTriggers : Array.AsReadOnly(triggers.ToArray());
+            return copy;
+        }
+        internal CombatUnit WithTriggerAllocation(IReadOnlyList<CombatTrigger> triggers, int nextTriggerId)
+        {
+            var copy = Copy();
+            copy.Triggers = triggers == null || triggers.Count == 0 ? EmptyTriggers : Array.AsReadOnly(triggers.ToArray());
+            copy.NextTriggerId = nextTriggerId;
+            return copy;
+        }
+        internal CombatUnit WithBumpRules(UnitBumpRules rules)
+        {
+            var copy = Copy();
+            copy.BumpRules = rules;
+            return copy;
+        }
         internal CombatUnit WithoutRemovedCompanion(ISet<int> activeIds)
         {
             UnitBumpRules? rules = BumpRules;
@@ -277,56 +355,157 @@ namespace MonsterTrain2Poju.Model
             return WithBumpRules(new UnitBumpRules(rules.Loops, rules.CompanionBoss, rules.OuterBoss,
                 rules.OuterBossRelentlessPhase, 0, rules.CastingAnchorSlots, rules.RelentlessAnchorSlots)).WithEndsBattleOnDeath(true);
         }
+        internal CombatUnit WithStatusDamage(int amount)
+        {
+            var copy = Copy();
+            copy.Modifiers = Modifiers!.WithStatusDamage(amount);
+            return copy;
+        }
+        internal CombatUnit WithStatusRegistry(IReadOnlyList<CombatStatus> statusRegistry)
+        {
+            var copy = Copy();
+            copy.StatusRegistry = statusRegistry == null ? null : Array.AsReadOnly(MergeStatusRegistry(statusRegistry, Statuses));
+            copy.StatusDictionary = copy.StatusRegistry == null ? StatusDictionary : StatusDictionary?.Sync(copy.StatusRegistry);
+            if (copy.StatusDictionary != null && copy.StatusRegistry != null && !copy.StatusDictionary.IsOrdered(copy.StatusRegistry))
+                copy.StatusRegistry = Array.AsReadOnly(copy.StatusDictionary.Order(copy.StatusRegistry));
+            return copy;
+        }
+        internal CombatUnit AfterDestruction()
+        {
+            var copy = Copy();
+            copy.Modifiers = Modifiers?.AfterDestruction();
+            copy.EquipmentCards = EquipmentCards == null ? null : EmptyInts;
+            copy.LastFeederId = LastFeederId.HasValue ? 0 : (int?)null;
+            return copy;
+        }
+        internal CombatUnit WithRawAttack(int amount)
+        {
+            var copy = Copy();
+            copy.BaseAttack = Math.Max(0, unchecked(amount + Modifiers!.DamageBuff));
+            copy.Modifiers = Modifiers.WithRawAttack(amount);
+            return copy;
+        }
+        internal CombatUnit WithModifiers(UnitModifiers modifiers)
+        {
+            var copy = Copy();
+            copy.Modifiers = modifiers;
+            return copy;
+        }
+        internal CombatUnit WithOuterBossPhase(bool canAttack, bool relentless)
+        {
+            var copy = Copy();
+            copy.CanAttack = canAttack;
+            if (BumpRules != null)
+                copy.BumpRules = new UnitBumpRules(BumpRules.Loops, BumpRules.CompanionBoss,
+                    BumpRules.OuterBoss, relentless, BumpRules.PairedBossUnitId, BumpRules.CastingAnchorSlots,
+                    BumpRules.RelentlessAnchorSlots);
+            return copy;
+        }
+        internal CombatUnit WithEndsBattleOnDeath(bool endsBattleOnDeath)
+        {
+            if (endsBattleOnDeath == EndsBattleOnDeath) return this;
+            var copy = Copy();
+            copy.EndsBattleOnDeath = endsBattleOnDeath;
+            return copy;
+        }
 
-        internal CombatUnit WithStatusDamage(int amount) => new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers!.WithStatusDamage(amount), IsBoss, LastAttackerId, StatusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState, bumpRules: BumpRules, lastFeederId: LastFeederId, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
+        internal CombatUnit ForkSimple(int health, int? lastAttackerId, int? lastFeederId,
+            UnitDeathState? deathState, IReadOnlyList<CombatTrigger>? changedTriggers)
+        {
+            var copy = Copy();
+            copy.Health = health;
+            copy.LastAttackerId = lastAttackerId;
+            copy.LastFeederId = lastFeederId;
+            copy.DeathState = deathState;
+            if (changedTriggers != null)
+                copy.Triggers = changedTriggers.Count == 0 ? EmptyTriggers : Array.AsReadOnly(changedTriggers.ToArray());
+            return copy;
+        }
 
-        internal CombatUnit WithStatusRegistry(IReadOnlyList<CombatStatus> statusRegistry) => new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers, IsBoss, LastAttackerId, statusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState, bumpRules: BumpRules, lastFeederId: LastFeederId, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
-
-        internal CombatUnit AfterDestruction() => new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers?.AfterDestruction(), IsBoss, LastAttackerId, StatusRegistry,
-            EquipmentCards == null ? null : Array.Empty<int>(), NextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState, bumpRules: BumpRules,
-            lastFeederId: LastFeederId.HasValue ? 0 : (int?)null, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
-        internal CombatUnit WithRawAttack(int amount) => new CombatUnit(Id, AssetKey, Team,
-            Math.Max(0, unchecked(amount + Modifiers!.DamageBuff)), Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            Modifiers.WithRawAttack(amount), IsBoss, LastAttackerId, StatusRegistry, EquipmentCards, NextTriggerId,
-            Ability, StatusDictionary, AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState,
-            bumpRules: BumpRules, lastFeederId: LastFeederId, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
-
-        internal CombatUnit WithModifiers(UnitModifiers modifiers) => new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth,
-            CanAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes,
-            modifiers, IsBoss, LastAttackerId, StatusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary,
-            AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState, bumpRules: BumpRules, lastFeederId: LastFeederId, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
-
-        internal CombatUnit WithOuterBossPhase(bool canAttack, bool relentless) => new CombatUnit(Id, AssetKey, Team,
-            BaseAttack, Health, MaxHealth, canAttack, IsPyre, EndsBattleOnDeath, Statuses, Triggers, SpawnerCardId,
-            Size, StatusImmunities, Subtypes, Modifiers, IsBoss, LastAttackerId, StatusRegistry, EquipmentCards,
-            NextTriggerId, Ability, StatusDictionary, AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId,
-            DeathState, BumpRules == null ? null : new UnitBumpRules(BumpRules.Loops, BumpRules.CompanionBoss,
-                BumpRules.OuterBoss, relentless, BumpRules.PairedBossUnitId, BumpRules.CastingAnchorSlots,
-                BumpRules.RelentlessAnchorSlots), LastFeederId, MoonPhaseMask, damageHistory: DamageHistory);
-
-        internal CombatUnit WithEndsBattleOnDeath(bool endsBattleOnDeath) => endsBattleOnDeath == EndsBattleOnDeath ? this :
-            new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth, CanAttack, IsPyre, endsBattleOnDeath,
-                Statuses, Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes, Modifiers, IsBoss, LastAttackerId,
-                StatusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary, AbilityRules, HordeDefinition,
-                IsSpawning, SacrificeCardId, DeathState, bumpRules: BumpRules, lastFeederId: LastFeederId, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
+        internal CombatUnit ForkWithSyncedStatuses(int health, int? lastAttackerId, int? lastFeederId,
+            UnitDeathState? deathState, IReadOnlyList<CombatTrigger>? changedTriggers,
+            Dictionary<string, CombatStatus> statuses, IReadOnlyList<CombatStatus>? syncedRegistry,
+            StatusDictionaryState? syncedDictionary)
+        {
+            var copy = Copy();
+            copy.Health = health;
+            copy.LastAttackerId = lastAttackerId;
+            copy.LastFeederId = lastFeederId;
+            copy.DeathState = deathState;
+            if (changedTriggers != null)
+                copy.Triggers = changedTriggers.Count == 0 ? EmptyTriggers : Array.AsReadOnly(changedTriggers.ToArray());
+            int positive = 0;
+            foreach (CombatStatus status in statuses.Values)
+                if (status.Stacks > 0) positive++;
+            if (positive == 0) copy.Statuses = EmptyStatuses;
+            else
+            {
+                var arr = new CombatStatus[positive];
+                int dst = 0;
+                foreach (CombatStatus status in statuses.Values)
+                    if (status.Stacks > 0) arr[dst++] = status;
+                if (positive > 1)
+                    Array.Sort(arr, static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id));
+                copy.Statuses = Array.AsReadOnly(arr);
+            }
+            copy.StatusRegistry = syncedRegistry == null ? null :
+                syncedRegistry is System.Collections.ObjectModel.ReadOnlyCollection<CombatStatus> ? syncedRegistry : Array.AsReadOnly(syncedRegistry.ToArray());
+            copy.StatusDictionary = syncedDictionary;
+            bool needRooted = copy.Status("relentless") != null && !StatusImmunities.Contains("rooted");
+            bool needEndless = copy.Status("cardless") != null && !StatusImmunities.Contains("endless");
+            if (needRooted || needEndless) copy.StatusImmunities = BuildStatusImmunities(StatusImmunities, copy.Statuses);
+            return copy;
+        }
 
         internal static CombatStatus[] MergeStatusRegistry(IReadOnlyList<CombatStatus> registry, IReadOnlyList<CombatStatus> statuses)
         {
+            int statusCount = statuses.Count;
+            if (statusCount == 0)
+            {
+                if (registry.Count == 0) return Array.Empty<CombatStatus>();
+                var zeroed = new CombatStatus[registry.Count];
+                for (int i = 0; i < registry.Count; i++)
+                {
+                    CombatStatus prior = registry[i];
+                    zeroed[i] = prior.Stacks == 0 ? prior : prior.WithStacks(0);
+                }
+                return zeroed;
+            }
+            if (statusCount <= 64)
+            {
+                ulong used = 0;
+                int extra = statusCount;
+                var merged = new CombatStatus[registry.Count];
+                for (int i = 0; i < registry.Count; i++)
+                {
+                    CombatStatus prior = registry[i];
+                    int found = -1;
+                    for (int j = 0; j < statusCount; j++)
+                    {
+                        if ((used & (1UL << j)) == 0 && statuses[j].Id == prior.Id)
+                        { found = j; break; }
+                    }
+                    if (found >= 0)
+                    {
+                        used |= 1UL << found;
+                        extra--;
+                        merged[i] = statuses[found];
+                    }
+                    else merged[i] = prior.Stacks == 0 ? prior : prior.WithStacks(0);
+                }
+                if (extra == 0) return merged;
+                var extended = new CombatStatus[registry.Count + extra];
+                Array.Copy(merged, extended, registry.Count);
+                int dst = registry.Count;
+                for (int j = 0; j < statusCount; j++)
+                    if ((used & (1UL << j)) == 0) extended[dst++] = statuses[j];
+                return extended;
+            }
             var current = statuses.ToDictionary(status => status.Id, StringComparer.Ordinal);
-            var result = new List<CombatStatus>();
+            var result = new List<CombatStatus>(registry.Count + statusCount);
             foreach (CombatStatus prior in registry)
             {
-                result.Add(current.TryGetValue(prior.Id, out CombatStatus? changed) ? changed : prior.WithStacks(0));
+                result.Add(current.TryGetValue(prior.Id, out CombatStatus? changed) ? changed : prior.Stacks == 0 ? prior : prior.WithStacks(0));
                 current.Remove(prior.Id);
             }
             foreach (CombatStatus status in statuses)
@@ -336,26 +515,43 @@ namespace MonsterTrain2Poju.Model
         internal int StatusAmount(string id) => Status(id) is CombatStatus status
             ? status.Stacks * status.ParamInt : 0;
 
-        internal CombatUnit WithoutRemovedAttacker(ISet<int> activeIds) => !LastAttackerId.HasValue || LastAttackerId == 0 || activeIds.Contains(LastAttackerId.Value)
-            ? this : new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth, CanAttack, IsPyre, EndsBattleOnDeath, Statuses,
-                Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes, Modifiers, IsBoss, 0, StatusRegistry, EquipmentCards, NextTriggerId, Ability, StatusDictionary, AbilityRules, HordeDefinition, IsSpawning, SacrificeCardId, DeathState, bumpRules: BumpRules, lastFeederId: LastFeederId, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
-        internal CombatUnit WithoutDestroyedFeeder(ISet<int> destroyedIds) => !LastFeederId.HasValue || !destroyedIds.Contains(LastFeederId.Value)
-            ? this : new CombatUnit(Id, AssetKey, Team, BaseAttack, Health, MaxHealth, CanAttack, IsPyre, EndsBattleOnDeath, Statuses,
-                Triggers, SpawnerCardId, Size, StatusImmunities, Subtypes, Modifiers, IsBoss, LastAttackerId, StatusRegistry,
-                EquipmentCards, NextTriggerId, Ability, StatusDictionary, AbilityRules, HordeDefinition, IsSpawning,
-                SacrificeCardId, DeathState, bumpRules: BumpRules, lastFeederId: 0, moonPhaseMask: MoonPhaseMask, damageHistory: DamageHistory);
+        internal CombatUnit WithoutRemovedAttacker(ISet<int> activeIds)
+        {
+            if (!LastAttackerId.HasValue || LastAttackerId == 0 || activeIds.Contains(LastAttackerId.Value)) return this;
+            var copy = Copy();
+            copy.LastAttackerId = 0;
+            return copy;
+        }
+        internal CombatUnit WithoutDestroyedFeeder(ISet<int> destroyedIds)
+        {
+            if (!LastFeederId.HasValue || !destroyedIds.Contains(LastFeederId.Value)) return this;
+            var copy = Copy();
+            copy.LastFeederId = 0;
+            return copy;
+        }
     }
 
     public sealed class RoomCombatState
     {
+        private static readonly IReadOnlyList<int> EmptyCompanionBosses = Array.AsReadOnly(Array.Empty<int>());
         public int RoomIndex { get; }
         public bool Deployment { get; }
-        public IReadOnlyList<CombatUnit> Units { get; }
+        public IReadOnlyList<CombatUnit> Units { get; private set; }
         public IReadOnlyList<string> ExternalInteractions { get; }
-        public CombatContext? Context { get; }
+        public CombatContext? Context { get; private set; }
         public bool Preview { get; }
-        public IReadOnlyList<int>? ActiveCompanionBossIds { get; }
-        internal int? Corruption => Context?.RoomCapacities?.FirstOrDefault(room => room.RoomIndex == RoomIndex)?.Corruption;
+        public IReadOnlyList<int>? ActiveCompanionBossIds { get; private set; }
+        internal int? Corruption
+        {
+            get
+            {
+                IReadOnlyList<RoomCapacityState>? caps = Context?.RoomCapacities;
+                if (caps == null) return null;
+                for (int i = 0; i < caps.Count; i++)
+                    if (caps[i].RoomIndex == RoomIndex) return caps[i].Corruption;
+                return null;
+            }
+        }
 
         // Units are ordered front to back within each team. Identity is separate from asset name.
         public RoomCombatState(int roomIndex, bool deployment, IReadOnlyList<CombatUnit> units,
@@ -368,17 +564,34 @@ namespace MonsterTrain2Poju.Model
             ExternalInteractions = Array.AsReadOnly(externalInteractions.ToArray());
             Context = context;
             Preview = preview;
-            ActiveCompanionBossIds = activeCompanionBossIds == null ? null : Array.AsReadOnly(activeCompanionBossIds.Distinct().ToArray());
+            ActiveCompanionBossIds = activeCompanionBossIds == null ? null :
+                activeCompanionBossIds.Count == 0 ? EmptyCompanionBosses : Array.AsReadOnly(activeCompanionBossIds.Distinct().ToArray());
         }
 
-        internal RoomCombatState WithCompanionBosses(IReadOnlyList<int>? ids) => new(RoomIndex, Deployment, Units,
-            ExternalInteractions, Context, Preview, ids);
+        private RoomCombatState Copy() => (RoomCombatState)MemberwiseClone();
 
-        internal RoomCombatState WithUnits(IReadOnlyList<CombatUnit> units) => new(RoomIndex, Deployment, units,
-            ExternalInteractions, Context, Preview, ActiveCompanionBossIds);
+        internal RoomCombatState WithCompanionBosses(IReadOnlyList<int>? ids)
+        {
+            var copy = Copy();
+            copy.ActiveCompanionBossIds = ids == null ? null :
+                ids.Count == 0 ? EmptyCompanionBosses : Array.AsReadOnly(ids.Distinct().ToArray());
+            return copy;
+        }
 
-        internal RoomCombatState WithContext(CombatContext? context) => new(RoomIndex, Deployment, Units,
-            ExternalInteractions, context, Preview, ActiveCompanionBossIds);
+        internal RoomCombatState WithUnits(IReadOnlyList<CombatUnit> units)
+        {
+            var copy = Copy();
+            copy.Units = Array.AsReadOnly(units.ToArray());
+            return copy;
+        }
+
+        internal RoomCombatState WithContext(CombatContext? context)
+        {
+            if (ReferenceEquals(context, Context)) return this;
+            var copy = Copy();
+            copy.Context = context;
+            return copy;
+        }
     }
 
     public sealed class CombatEvent
@@ -1229,10 +1442,23 @@ namespace MonsterTrain2Poju.Model
                        DeckSpellUpgradeModel.CanDeferUnplayedTitanCurse(state.Context!, instance))))
                     return unsupported;
             }
-            if (state.Units.Select(unit => unit.Id).Distinct().Count() != state.Units.Count)
-                return "Unit instance IDs must be unique.";
-            bool requireStatusDamage = state.Context?.Relics?.Any(relic => relic.StatusMagnitudes?.Count > 0 ||
-                relic.StatusDecays?.Any(rule => rule.StatusIds.Contains("buff")) == true) == true;
+            for (int i = 0; i < state.Units.Count; i++)
+                for (int j = 0; j < i; j++)
+                    if (state.Units[i].Id == state.Units[j].Id) return "Unit instance IDs must be unique.";
+            bool requireStatusDamage = false;
+            if (state.Context?.Relics != null)
+            {
+                for (int r = 0; r < state.Context.Relics.Count && !requireStatusDamage; r++)
+                {
+                    CombatRelicState relic = state.Context.Relics[r];
+                    if (relic.StatusMagnitudes?.Count > 0) { requireStatusDamage = true; break; }
+                    if (relic.StatusDecays != null)
+                    {
+                        for (int d = 0; d < relic.StatusDecays.Count; d++)
+                            if (relic.StatusDecays[d].StatusIds.Contains("buff")) { requireStatusDamage = true; break; }
+                    }
+                }
+            }
             foreach (CombatUnit unit in state.Units)
             {
                 bool infestedDrawOwner = infestedDrawTurn > 0 &&
@@ -1277,16 +1503,37 @@ namespace MonsterTrain2Poju.Model
                 if (unit.Ability?.Definition != null && (unit.Ability.DataId != unit.Ability.Definition.DataId || !unit.Ability.Definition.IsUnitAbility) ||
                     unit.Ability?.PreviousDefinition != null && unit.Ability.PreviousDataId != unit.Ability.PreviousDefinition.DataId)
                     return "Unit ability restoration definitions differ.";
-                if (unit.NextTriggerId.HasValue ? unit.NextTriggerId < 0 ||
-                    unit.Triggers.Any(trigger => !trigger.StateId.HasValue || trigger.StateId < 0 || trigger.StateId >= unit.NextTriggerId) ||
-                    unit.Triggers.Select(trigger => trigger.StateId).Distinct().Count() != unit.Triggers.Count :
-                    unit.Triggers.Any(trigger => trigger.StateId.HasValue))
-                    return "Invalid persistent trigger identity allocation.";
-                if (unit.Modifiers != null && unit.Modifiers.Upgrades.Any(upgrade => upgrade.ExternalInteractions.Count > 0))
-                    return "Unmodeled applied unit upgrade interactions.";
-                if (unit.Modifiers != null && (unit.Modifiers.HealthFromUpgrades.Any(item => item.Value < 0) ||
-                    unit.Modifiers.HealthFromUpgrades.Select(item => item.Key).Distinct().Count() != unit.Modifiers.HealthFromUpgrades.Count))
-                    return "Invalid attributed maximum-health ledger.";
+                if (unit.NextTriggerId.HasValue)
+                {
+                    int nextTid = unit.NextTriggerId.Value;
+                    if (nextTid < 0) return "Invalid persistent trigger identity allocation.";
+                    for (int t = 0; t < unit.Triggers.Count; t++)
+                    {
+                        int? sid = unit.Triggers[t].StateId;
+                        if (!sid.HasValue || sid.Value < 0 || sid.Value >= nextTid)
+                            return "Invalid persistent trigger identity allocation.";
+                        for (int t2 = 0; t2 < t; t2++)
+                            if (unit.Triggers[t2].StateId == sid) return "Invalid persistent trigger identity allocation.";
+                    }
+                }
+                else
+                {
+                    for (int t = 0; t < unit.Triggers.Count; t++)
+                        if (unit.Triggers[t].StateId.HasValue) return "Invalid persistent trigger identity allocation.";
+                }
+                if (unit.Modifiers != null)
+                {
+                    for (int u = 0; u < unit.Modifiers.Upgrades.Count; u++)
+                        if (unit.Modifiers.Upgrades[u].ExternalInteractions.Count > 0)
+                            return "Unmodeled applied unit upgrade interactions.";
+                    var healthUpgrades = unit.Modifiers.HealthFromUpgrades;
+                    for (int h = 0; h < healthUpgrades.Count; h++)
+                    {
+                        if (healthUpgrades[h].Value < 0) return "Invalid attributed maximum-health ledger.";
+                        for (int h2 = 0; h2 < h; h2++)
+                            if (healthUpgrades[h2].Key == healthUpgrades[h].Key) return "Invalid attributed maximum-health ledger.";
+                    }
+                }
                 if (unit.Health < 0 || unit.Health == 0 && unit.Id != dyingTargetId ||
                     unit.Health > unit.MaxHealth && !RelicDeckPyreStatsModel.AllowsHealthAboveCharacterMaximum(state.Context, unit))
                     return "Only living units with valid health can enter room combat.";
@@ -1294,11 +1541,22 @@ namespace MonsterTrain2Poju.Model
                     return "Horde requires authored troop stats and raw modifier fields.";
                 if (unit.StatusDictionary?.Validate(unit.StatusRegistry) is string dictionaryError) return dictionaryError;
                 if (unit.LastAttackerId < 0) return "Invalid last-attacker identity.";
-                if (unit.Statuses.Select(status => status.Id).Distinct().Count() != unit.Statuses.Count)
-                    return "Duplicate status IDs on unit " + unit.Id;
-                if (unit.StatusRegistry != null && (unit.StatusRegistry.Select(status => status.Id).Distinct().Count() != unit.StatusRegistry.Count ||
-                    unit.StatusRegistry.Any(status => status.Stacks < 0 || status.Stacks > 9999)))
-                    return "Invalid retained status dictionary on unit " + unit.Id;
+                for (int s = 1; s < unit.Statuses.Count; s++)
+                    if (unit.Statuses[s].Id == unit.Statuses[s - 1].Id)
+                        return "Duplicate status IDs on unit " + unit.Id;
+                if (unit.StatusRegistry != null)
+                {
+                    int regCount = unit.StatusRegistry.Count;
+                    for (int s = 0; s < regCount; s++)
+                    {
+                        CombatStatus st = unit.StatusRegistry[s];
+                        if (st.Stacks < 0 || st.Stacks > 9999)
+                            return "Invalid retained status dictionary on unit " + unit.Id;
+                        for (int s2 = 0; s2 < s; s2++)
+                            if (unit.StatusRegistry[s2].Id == st.Id)
+                                return "Invalid retained status dictionary on unit " + unit.Id;
+                    }
+                }
                 foreach (CombatStatus status in unit.Statuses)
                     if (!KnownStatuses.Contains(status.Id) && !EquipmentPoolGrantModel.CosmeticStatus(status) &&
                         !(status.Id == HivemindTurnUpgrade.KillerStatusId &&
@@ -2004,22 +2262,54 @@ namespace MonsterTrain2Poju.Model
             {
                 if (statusRegistry != null)
                 {
-                    statusRegistry = CombatUnit.MergeStatusRegistry(statusRegistry, Statuses.Values.ToArray());
-                    if (dictionary != null) { dictionary = dictionary.Sync(statusRegistry); statusRegistry = dictionary.Order(statusRegistry); }
+                    CombatStatus[] current = Statuses.Count == 0 ? Array.Empty<CombatStatus>() : Statuses.Values.ToArray();
+                    statusRegistry = CombatUnit.MergeStatusRegistry(statusRegistry, current);
+                    if (dictionary != null)
+                    {
+                        dictionary = dictionary.Sync(statusRegistry);
+                        if (!dictionary.IsOrdered(statusRegistry)) statusRegistry = dictionary.Order(statusRegistry);
+                    }
                 }
             }
             internal IReadOnlyList<CombatStatus> RegisteredStatuses()
-            { SyncRegistry(); return statusRegistry ?? Statuses.Values.ToArray(); }
+            { SyncRegistry(); return statusRegistry ?? (Statuses.Count == 0 ? Array.Empty<CombatStatus>() : Statuses.Values.ToArray()); }
             internal void RemoveDefinition(string id)
             { SyncRegistry(); if (statusRegistry != null) statusRegistry = statusRegistry.Where(status => status.Id != id).ToArray(); dictionary = dictionary?.Remove(id); }
             internal CombatUnit Freeze()
             {
-                SyncRegistry();
-                var result = new CombatUnit(Source.Id, Source.AssetKey, Source.Team,
-                    Source.BaseAttack, Health, Source.MaxHealth, Source.CanAttack, Source.IsPyre,
-                    Source.EndsBattleOnDeath, Statuses.Values.ToArray(), Triggers, Source.SpawnerCardId, Source.Size, Source.StatusImmunities, Source.Subtypes, Source.Modifiers, Source.IsBoss, LastAttackerId, statusRegistry, Source.EquipmentCards, Source.NextTriggerId, Source.Ability, dictionary, Source.AbilityRules, Source.HordeDefinition, Source.IsSpawning, Source.SacrificeCardId,
-                    Source.DeathState?.WithLifecycle(Source.DeathState.IsDespawned.HasValue ? Despawned : (bool?)null,
-                        Source.DeathState.IsDestroyed.HasValue ? Destroyed : (bool?)null), bumpRules: Source.BumpRules, lastFeederId: LastFeederId, moonPhaseMask: Source.MoonPhaseMask, damageHistory: Source.DamageHistory);
+                bool statusesMatch = Statuses.Count == Source.Statuses.Count;
+                if (statusesMatch)
+                {
+                    for (int i = 0; i < Source.Statuses.Count; i++)
+                    {
+                        CombatStatus prior = Source.Statuses[i];
+                        if (!Statuses.TryGetValue(prior.Id, out CombatStatus? current) || !ReferenceEquals(current, prior))
+                        { statusesMatch = false; break; }
+                    }
+                }
+                bool triggersMatch = Triggers.Count == Source.Triggers.Count;
+                if (triggersMatch)
+                {
+                    for (int i = 0; i < Source.Triggers.Count; i++)
+                        if (!ReferenceEquals(Triggers[i], Source.Triggers[i])) { triggersMatch = false; break; }
+                }
+                UnitDeathState? death = Source.DeathState?.WithLifecycle(
+                    Source.DeathState.IsDespawned.HasValue ? Despawned : (bool?)null,
+                    Source.DeathState.IsDestroyed.HasValue ? Destroyed : (bool?)null);
+                CombatUnit result;
+                if (statusesMatch && ReferenceEquals(statusRegistry, Source.StatusRegistry) && ReferenceEquals(dictionary, Source.StatusDictionary))
+                {
+                    result = triggersMatch && Health == Source.Health && LastAttackerId == Source.LastAttackerId &&
+                        LastFeederId == Source.LastFeederId && ReferenceEquals(death, Source.DeathState)
+                        ? Source
+                        : Source.ForkSimple(Health, LastAttackerId, LastFeederId, death, triggersMatch ? null : Triggers);
+                }
+                else
+                {
+                    SyncRegistry();
+                    result = Source.ForkWithSyncedStatuses(Health, LastAttackerId, LastFeederId, death,
+                        triggersMatch ? null : Triggers, Statuses, statusRegistry, dictionary);
+                }
                 result = TriggerCountModel.Refresh(getContext?.Invoke(), result, out string? error,
                     kind => roomTriggerModifier?.Invoke(this, kind) ?? 0);
                 if (error != null) reject?.Invoke(error);
@@ -2239,7 +2529,7 @@ namespace MonsterTrain2Poju.Model
                 bool relentless = units.Any(unit => unit.InRoom && unit.Has("relentless")) && BothTeamsPresent();
                 int? notificationInterval = context?.QueryFrame?.RelentlessNotificationInterval;
                 bool notificationCanStop = notificationInterval.HasValue && (source.Preview || source.RoomIndex != 3);
-                var seen = new HashSet<string>(StringComparer.Ordinal);
+                HashSet<string>? seen = entireRoom && relentless && !notificationCanStop ? new HashSet<string>(StringComparer.Ordinal) : null;
                 bool repeat;
                 do
                 {
@@ -2264,7 +2554,7 @@ namespace MonsterTrain2Poju.Model
                     }
                     if (round > 0 && entireRoom) Clear(true);
                     // Compare the same phase: decay before the next exchange can break a apparent cycle.
-                    if (entireRoom && !notificationCanStop && !seen.Add(Signature()))
+                    if (seen != null && !seen.Add(Signature()))
                         return Finish(RoomOutcome.Stalemate);
                     round++;
                     Exchange();
@@ -5155,9 +5445,11 @@ namespace MonsterTrain2Poju.Model
                     if (relic.EffectTypes[effectIndex] == RelicAscensionHealModel.Effect)
                     {
                         if (kind != "PostAscension" || !unit.Alive || !RelicAscensionHealModel.Eligible(unit.Source)) continue;
-                        var heal = relic.ResourceEffects!.Single(effect => effect.EffectIndex == effectIndex);
-                        if (!source.Preview || heal.CanApplyInPreviewMode)
-                            Heal(unit, heal.Amount, "RelicAscensionHeal");
+                        RelicResourceEffect? heal = null;
+                        for (int ri = 0; ri < relic.ResourceEffects!.Count; ri++)
+                            if (relic.ResourceEffects[ri].EffectIndex == effectIndex) { heal = relic.ResourceEffects[ri]; break; }
+                        if (!source.Preview || heal!.CanApplyInPreviewMode)
+                            Heal(unit, heal!.Amount, "RelicAscensionHeal");
                         if (unsupportedReason != null) return false;
                         continue;
                     }
@@ -5210,8 +5502,14 @@ namespace MonsterTrain2Poju.Model
                         int damage = healDamage ? paramInt : 5;
                         RoomCombatState frame = CurrentRoom();
                         var train = new TrainCombatState([frame], [], 0, context);
-                        int ownerIndex = context.Relics!.Select((owner, index) => (owner, index))
-                            .Single(item => item.owner.DataId == relic.DataId).index;
+                        int ownerIndex = -1;
+                        for (int oi = 0; oi < context.Relics!.Count; oi++)
+                            if (context.Relics[oi].DataId == relic.DataId)
+                            {
+                                if (ownerIndex >= 0) throw new InvalidOperationException("Sequence contains more than one matching element");
+                                ownerIndex = oi;
+                            }
+                        if (ownerIndex < 0) throw new InvalidOperationException("Sequence contains no matching element");
                         RelicCardPlayDamageSelection selected = healDamage
                             ? RelicHealDamageModel.Select(train, unit.Freeze(), kind, ownerIndex, effectIndex)
                             : RelicFriendlyTriggerDamageModel.Select(train, unit.Freeze(), kind, source.RoomIndex, ownerIndex, effectIndex, paramInt);
@@ -5222,7 +5520,14 @@ namespace MonsterTrain2Poju.Model
                             {
                                 // Preview damage belongs to this engine's retained
                                 // units and death queue, without physical removal.
-                                Damage(null, units.Single(target => target.Source.Id == id), damage, "Spell", applyTraits: false,
+                                WorkingUnit? targetUnit = null;
+                                for (int ti = 0; ti < units.Count; ti++)
+                                    if (units[ti].Source.Id == id)
+                                    {
+                                        if (targetUnit != null) throw new InvalidOperationException("Sequence contains more than one matching element");
+                                        targetUnit = units[ti];
+                                    }
+                                Damage(null, targetUnit!, damage, "Spell", applyTraits: false,
                                     piercing: piercing, relicSourced: true);
                                 if (unsupportedReason != null) return false;
                                 continue;
@@ -5238,38 +5543,44 @@ namespace MonsterTrain2Poju.Model
                         }
                         continue;
                     }
-                    var cardDrawOnHeal = relic.ResourceEffects?.SingleOrDefault(effect =>
-                        effect.EffectIndex == effectIndex && RelicCardDrawOnHealModel.IsEffect(effect.Type));
-                    if (cardDrawOnHeal != null)
+                    if (relic.ResourceEffects != null)
                     {
-                        if (!ApplyRelicCardDrawOnHeal(unit, kind, relic, cardDrawOnHeal)) return false;
-                        continue;
+                        RelicResourceEffect? matchedResource = null;
+                        for (int ri = 0; ri < relic.ResourceEffects.Count; ri++)
+                            if (relic.ResourceEffects[ri].EffectIndex == effectIndex) { matchedResource = relic.ResourceEffects[ri]; break; }
+                        if (matchedResource != null)
+                        {
+                            if (RelicCardDrawOnHealModel.IsEffect(matchedResource.Type))
+                            {
+                                if (!ApplyRelicCardDrawOnHeal(unit, kind, relic, matchedResource)) return false;
+                                continue;
+                            }
+                            if (matchedResource.Type == RelicDevotionOnDamageModel.Effect)
+                            {
+                                DevotionResult result = RelicDevotionOnDamageModel.ApplyOne(context!, relic.DataId, effectIndex,
+                                    unit.Freeze(), kind, source.Deployment, source.Preview);
+                                if (!result.Supported) { unsupportedReason = result.UnsupportedReason; return false; }
+                                context = result.Context;
+                                continue;
+                            }
+                            if (RelicUnitTriggerCardGenerationModel.IsEffect(matchedResource.Type))
+                            {
+                                if (!ApplyRelicUnitTriggerCardGeneration(unit, kind, paramInt, relic, matchedResource)) return false;
+                                continue;
+                            }
+                            if (RelicUnitResourceModel.IsEffect(matchedResource.Type))
+                            {
+                                if (!ApplyRelicUnitResource(unit, kind, paramInt, relic, matchedResource)) return false;
+                                continue;
+                            }
+                        }
                     }
-                    var devotion = relic.ResourceEffects?.SingleOrDefault(effect =>
-                        effect.EffectIndex == effectIndex && effect.Type == RelicDevotionOnDamageModel.Effect);
-                    if (devotion != null)
-                    {
-                        DevotionResult result = RelicDevotionOnDamageModel.ApplyOne(context!, relic.DataId, effectIndex,
-                            unit.Freeze(), kind, source.Deployment, source.Preview);
-                        if (!result.Supported) { unsupportedReason = result.UnsupportedReason; return false; }
-                        context = result.Context;
-                        continue;
-                    }
-                    var unitTriggerGeneration = relic.ResourceEffects?.SingleOrDefault(effect =>
-                        effect.EffectIndex == effectIndex && RelicUnitTriggerCardGenerationModel.IsEffect(effect.Type));
-                    if (unitTriggerGeneration != null)
-                    {
-                        if (!ApplyRelicUnitTriggerCardGeneration(unit, kind, paramInt, relic, unitTriggerGeneration)) return false;
-                        continue;
-                    }
-                    var resource = relic.ResourceEffects?.SingleOrDefault(effect => effect.EffectIndex == effectIndex && RelicUnitResourceModel.IsEffect(effect.Type));
-                    if (resource != null)
-                    {
-                        if (!ApplyRelicUnitResource(unit, kind, paramInt, relic, resource)) return false;
-                        continue;
-                    }
-                    var rule = relic.UnitUpgradeTriggers?.SingleOrDefault(effect => effect.EffectIndex == effectIndex);
+                    if (relic.UnitUpgradeTriggers == null) continue;
+                    RelicUnitUpgradeTrigger? rule = null;
+                    for (int ui = 0; ui < relic.UnitUpgradeTriggers.Count; ui++)
+                        if (relic.UnitUpgradeTriggers[ui].EffectIndex == effectIndex) { rule = relic.UnitUpgradeTriggers[ui]; break; }
                     if (rule == null) continue;
+                    if (rule.Trigger != kind || rule.Upgrade == null) continue;
                     bool killAttack = RelicKillAttackModel.IsOwner(relic);
                     bool trialAttack = ArkionAttackTrial.IsOwner(relic);
                     bool directAttack = killAttack || trialAttack;
@@ -5277,7 +5588,7 @@ namespace MonsterTrain2Poju.Model
                     { unsupportedReason = "Kill attack requires captured clone/modifier state."; return false; }
                     if (killAttack && !RelicKillAttackModel.Eligible(unit.Freeze(), kind)) continue;
                     if (trialAttack && !ArkionAttackTrial.Eligible(unit.Freeze(), kind)) continue;
-                    if (rule.Trigger != kind || rule.Upgrade == null || unit.Source.IsPyre && !killAttack ||
+                    if (unit.Source.IsPyre && !killAttack ||
                         !(unit.Source.Team == CombatTeam.Player ? rule.SourcePlayer : rule.SourceEnemy) ||
                         !rule.SubtypeIsNone && !unit.Source.Subtypes.Contains(rule.RequiredSubtype!) ||
                         kind == "OnDeath" && unit.Alive && paramInt != 1) continue;
@@ -5305,11 +5616,17 @@ namespace MonsterTrain2Poju.Model
                             unit.Source.SpawnerCardId <= 0 || directAttack && unit.Source.Modifiers?.SpawnerMatchesDefinition != true) continue;
                         CardInstanceState? spawner = context?.FindCard(unit.Source.SpawnerCardId);
                         if (spawner == null) continue;
-                        CardModifiers temporary = rule.ShouldRemove
-                            ? new CardModifiers(spawner.Temporary.Offsets,
-                                spawner.Temporary.Upgrades.Where(item => item.DataId != rule.Upgrade.DataId).ToArray(),
-                                spawner.Temporary.PersistentHealth, spawner.Temporary.ExternalInteractions)
-                            : UnitModifierModel.Add(spawner.Temporary, rule.Upgrade);
+                        CardModifiers temporary;
+                        if (rule.ShouldRemove)
+                        {
+                            var kept = new List<CardUpgradeModifier>(spawner.Temporary.Upgrades.Count);
+                            string removeId = rule.Upgrade.DataId;
+                            for (int ui2 = 0; ui2 < spawner.Temporary.Upgrades.Count; ui2++)
+                                if (spawner.Temporary.Upgrades[ui2].DataId != removeId) kept.Add(spawner.Temporary.Upgrades[ui2]);
+                            temporary = new CardModifiers(spawner.Temporary.Offsets, kept.ToArray(),
+                                spawner.Temporary.PersistentHealth, spawner.Temporary.ExternalInteractions);
+                        }
+                        else temporary = UnitModifierModel.Add(spawner.Temporary, rule.Upgrade);
                         context = context!.WithCard(spawner.WithModifiers(spawner.Permanent, temporary));
                     }
                 }

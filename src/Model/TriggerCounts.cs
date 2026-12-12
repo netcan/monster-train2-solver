@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace MonsterTrain2Poju.Model
 {
@@ -23,6 +24,10 @@ namespace MonsterTrain2Poju.Model
     // relic, not each time a unit queries its fire count. Preserve that history.
     public sealed class TriggerCountState
     {
+        private RelicValidationCache? validation;
+        internal RelicValidationCache? GetValidation() => Volatile.Read(ref validation);
+        internal void SetValidation(RelicValidationCache result) => Volatile.Write(ref validation, result);
+
         public IReadOnlyList<TriggerCountModifier> Modifiers { get; }
         public IReadOnlyList<string> EnemyAllowedKinds { get; }
         public IReadOnlyList<string> ExcludedCardTriggers { get; }
@@ -49,6 +54,14 @@ namespace MonsterTrain2Poju.Model
         internal static string? Validate(TriggerCountState? state)
         {
             if (state == null) return null;
+            if (state.GetValidation() is RelicValidationCache cached) return cached.Error;
+            string? error = ValidateCore(state);
+            state.SetValidation(error == null ? RelicValidationCache.Valid : new RelicValidationCache(error));
+            return error;
+        }
+
+        private static string? ValidateCore(TriggerCountState state)
+        {
             if (state.ReplayHistory is BattleTriggerHistory history &&
                 (history.CapturedKinds.Distinct().Count() != history.CapturedKinds.Count ||
                  history.CapturedKinds.Any(kind => kind != "OnSpawn") ||
@@ -73,38 +86,51 @@ namespace MonsterTrain2Poju.Model
             { error = "Missing native trigger count admission flag."; return 0; }
             if (unit.Team == CombatTeam.Enemy)
             {
-                if (!state.EnemyAllowedKinds.Contains(trigger.Kind)) return 1;
+                bool allowed = false;
+                for (int i = 0; i < state.EnemyAllowedKinds.Count; i++)
+                    if (state.EnemyAllowedKinds[i] == trigger.Kind) { allowed = true; break; }
+                if (!allowed) return 1;
                 if (unit.EquipmentCards == null)
                 { error = "Missing attached equipment for enemy trigger count query."; return 0; }
                 bool eligible = false;
-                foreach (int id in unit.EquipmentCards)
+                for (int e = 0; e < unit.EquipmentCards.Count; e++)
                 {
-                    CardInstanceState? card = context!.FindCard(id);
-                    EquipmentTriggerDefinition? definition = state.EquipmentDefinitions.FirstOrDefault(item => item.DataId == card?.DataId);
+                    CardInstanceState? card = context!.FindCard(unit.EquipmentCards[e]);
+                    EquipmentTriggerDefinition? definition = null;
+                    if (card != null)
+                    {
+                        for (int d = 0; d < state.EquipmentDefinitions.Count; d++)
+                            if (state.EquipmentDefinitions[d].DataId == card.DataId) { definition = state.EquipmentDefinitions[d]; break; }
+                    }
                     if (definition == null)
                     { error = "Missing original equipment trigger definition."; return 0; }
-                    eligible |= definition.Kinds.Contains(trigger.Kind);
+                    for (int k = 0; k < definition.Kinds.Count; k++)
+                        if (definition.Kinds[k] == trigger.Kind) { eligible = true; break; }
                 }
                 if (!eligible) return 1;
             }
             if (trigger.NoCountModifiersAllowed == true) return 1;
-            return unchecked(1 + roomModifier + (state.Modifiers.FirstOrDefault(item => item.Kind == trigger.Kind)?.Value ?? 0));
+            int modifier = 0;
+            for (int i = 0; i < state.Modifiers.Count; i++)
+                if (state.Modifiers[i].Kind == trigger.Kind) { modifier = state.Modifiers[i].Value; break; }
+            return unchecked(1 + roomModifier + modifier);
         }
 
         internal static CombatUnit Refresh(CombatContext? context, CombatUnit unit, out string? error, Func<string, int>? roomModifier = null)
         {
             error = null;
-            if (context?.TriggerCounts == null) return unit;
-            var triggers = unit.Triggers.ToArray();
-            bool changed = false;
-            for (int index = 0; index < triggers.Length; index++)
+            if (context?.TriggerCounts == null || unit.Triggers.Count == 0) return unit;
+            CombatTrigger[]? triggers = null;
+            for (int index = 0; index < unit.Triggers.Count; index++)
             {
-                int count = Query(context, unit, triggers[index], out error, roomModifier?.Invoke(triggers[index].Kind) ?? 0);
+                CombatTrigger current = unit.Triggers[index];
+                int count = Query(context, unit, current, out error, roomModifier?.Invoke(current.Kind) ?? 0);
                 if (error != null) return unit;
-                if (count == triggers[index].FireCount) continue;
-                triggers[index] = triggers[index].WithFireCount(count); changed = true;
+                if (count == current.FireCount) continue;
+                triggers ??= unit.Triggers.ToArray();
+                triggers[index] = current.WithFireCount(count);
             }
-            return changed ? unit.WithTriggers(triggers) : unit;
+            return triggers != null ? unit.WithTriggers(triggers) : unit;
         }
     }
 }

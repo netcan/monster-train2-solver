@@ -89,15 +89,25 @@ namespace MonsterTrain2Poju.Model
             characters = null; encoded = null;
         }
 
+        private static readonly string[] LengthPrefixes = Enumerable.Range(0, 128)
+            .Select(length => length.ToString(CultureInfo.InvariantCulture) + ":").ToArray();
+        private static readonly string[] SmallIntScalars = Enumerable.Range(-1, 258)
+            .Select(value => "System.Int32:" + value.ToString(CultureInfo.InvariantCulture)).ToArray();
+        private const string TrueScalar = "System.Boolean:True";
+        private const string FalseScalar = "System.Boolean:False";
+
         private string Value(object? value)
         {
             if (value == null) return "null";
             if (value is string text)
             {
                 if (strings.TryGetValue(text, out string? cachedText)) return cachedText;
-                string result = "s" + text.Length.ToString(CultureInfo.InvariantCulture) + ":" + text;
+                string result = "s" + (text.Length < LengthPrefixes.Length ? LengthPrefixes[text.Length] :
+                    text.Length.ToString(CultureInfo.InvariantCulture) + ":") + text;
                 strings.Add(text, result); return result;
             }
+            if (value is bool flag) return flag ? TrueScalar : FalseScalar;
+            if (value is int integer && integer >= -1 && integer <= 256) return SmallIntScalars[integer + 1];
             Type type = value.GetType();
             if (value is double real) return "double:" + real.ToString("R", CultureInfo.InvariantCulture);
             if (value is float single) return "float:" + single.ToString("R", CultureInfo.InvariantCulture);
@@ -115,7 +125,13 @@ namespace MonsterTrain2Poju.Model
             try
             {
                 data.Append(type.FullName).Append('|');
-                void Append(string field) => data.Append(field.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(field);
+                void Append(string field)
+                {
+                    int len = field.Length;
+                    if (len < LengthPrefixes.Length) data.Append(LengthPrefixes[len]);
+                    else data.Append(len.ToString(CultureInfo.InvariantCulture)).Append(':');
+                    data.Append(field);
+                }
                 if (value is IEnumerable sequence)
                 {
                     foreach (object? item in sequence) Append(Value(item));
@@ -134,7 +150,7 @@ namespace MonsterTrain2Poju.Model
                             field.Name == nameof(CardMaskDescriptor.RandomTargetsFromRelic)) continue;
                         if (value is CardCreationRule { SizeBeforeAddCardUpgrades: null } &&
                             field.Name == nameof(CardCreationRule.SizeBeforeAddCardUpgrades)) continue;
-                        Append(field.Name);
+                        data.Append(field.PrefixedName);
                         if (ignoreRoomSelection &&
                             (value is BattleTurnState && field.Name == nameof(BattleTurnState.SelectedRoom) ||
                              value is StatisticQueryFrame && field.Name == nameof(StatisticQueryFrame.SelectedRoomIndex)) &&
@@ -185,10 +201,12 @@ namespace MonsterTrain2Poju.Model
         private sealed class Field
         {
             internal readonly string Name;
+            internal readonly string PrefixedName;
             internal readonly Func<object, object?> Read;
             internal Field(PropertyInfo property)
             {
                 Name = property.Name;
+                PrefixedName = Name.Length.ToString(CultureInfo.InvariantCulture) + ":" + Name;
                 var target = Expression.Parameter(typeof(object), "target");
                 Read = Expression.Lambda<Func<object, object?>>(Expression.Convert(Expression.Property(
                     Expression.Convert(target, property.DeclaringType!), property), typeof(object)), target).Compile();

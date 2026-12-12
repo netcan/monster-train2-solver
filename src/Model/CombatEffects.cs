@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace MonsterTrain2Poju.Model
 {
@@ -17,47 +18,55 @@ namespace MonsterTrain2Poju.Model
     // Shared outputs of unit effects. The room and train phases carry this state forward.
     public sealed class CombatContext
     {
-        public CardCycleState Cards { get; }
+        private static readonly IReadOnlyList<CardUpgradeModifier> EmptyUpgrades = Array.AsReadOnly(Array.Empty<CardUpgradeModifier>());
+        private RelicValidationCache? relicContextValidation;
+        private RelicValidationCache? relicsListValidation;
+        internal RelicValidationCache? GetRelicContextValidation() => Volatile.Read(ref relicContextValidation);
+        internal void SetRelicContextValidation(RelicValidationCache result) => Volatile.Write(ref relicContextValidation, result);
+        internal RelicValidationCache? GetRelicsListValidation() => Volatile.Read(ref relicsListValidation);
+        internal void SetRelicsListValidation(RelicValidationCache result) => Volatile.Write(ref relicsListValidation, result);
+
+        public CardCycleState Cards { get; private set; }
         public UnityRng BattleRng { get; private set; }
         public int Gold { get; private set; }
         public int NextCardId { get; private set; }
         public int MaxHandSize { get; }
         public IReadOnlyList<CombatStatus> StatusRules { get; }
         public BattleStatistics? Statistics { get; private set; }
-        public IReadOnlyList<CardInstanceState>? CardInstances { get; }
+        public IReadOnlyList<CardInstanceState>? CardInstances { get; private set; }
         // Identity store for observed cards, including references retained after ClearCards.
         // Membership here does not make a card owned or playable.
-        public IReadOnlyList<CardInstanceState>? CardRegistry { get; }
-        public bool? AllScenarioBossesDead { get; }
-        public IReadOnlyList<CardUpgradeModifier>? NextAddedTemporaryUpgrades { get; }
+        public IReadOnlyList<CardInstanceState>? CardRegistry { get; private set; }
+        public bool? AllScenarioBossesDead { get; private set; }
+        public IReadOnlyList<CardUpgradeModifier>? NextAddedTemporaryUpgrades { get; private set; }
         // Shared with room/effect resolution; null identifies legacy captures without this state.
-        public IReadOnlyList<CardPileState>? OtherPiles { get; }
+        public IReadOnlyList<CardPileState>? OtherPiles { get; private set; }
         public StatisticQueryFrame? QueryFrame { get; private set; }
         // Native kill-camera activation gates clearing once, including nested terminal deaths.
         // Null preserves captures made before this state was observed.
         public bool? KillCamActivated { get; }
-        public IReadOnlyList<RoomMagicPower>? MagicPower { get; }
+        public IReadOnlyList<RoomMagicPower>? MagicPower { get; private set; }
         public bool? IsolatedBattlePreview { get; }
-        public BattleEnergyState? EnergyState { get; }
-        public IReadOnlyList<RoomCapacityState>? RoomCapacities { get; }
+        public BattleEnergyState? EnergyState { get; private set; }
+        public IReadOnlyList<RoomCapacityState>? RoomCapacities { get; private set; }
         public IReadOnlyList<AbilityCardCacheEntry>? AbilityCardCache { get; }
-        public int? LastAbilityActivatorUnitId { get; }
-        public int? LastSpawnedUnitId { get; }
+        public int? LastAbilityActivatorUnitId { get; private set; }
+        public int? LastSpawnedUnitId { get; private set; }
         // Shared by card/character effects; null preserves legacy captures.
         public int? NextUnitId { get; private set; }
         public BattleSpawnPoints? SpawnPoints { get; private set; }
-        public TriggeredSummonCatalog? SummonCatalog { get; }
+        public TriggeredSummonCatalog? SummonCatalog { get; private set; }
         public EnchantmentWorld? Enchantments { get; private set; }
         public IReadOnlyList<string>? PurifyBlockedTriggers { get; }
-        public IReadOnlyList<CombatRelicState>? Relics { get; }
-        public TriggerCountState? TriggerCounts { get; }
-        public BattleResourceState? Resources { get; }
-        public MixRuntimeState? MixState { get; }
+        public IReadOnlyList<CombatRelicState>? Relics { get; private set; }
+        public TriggerCountState? TriggerCounts { get; private set; }
+        public BattleResourceState? Resources { get; private set; }
+        public MixRuntimeState? MixState { get; private set; }
         // Null identifies captures without detached/dead private Conduit trackers.
-        public IReadOnlyList<RetainedConduitState>? ConduitRetained { get; }
-        public IReadOnlyList<string>? PermanentlyDisabledAbilities { get; }
+        public IReadOnlyList<RetainedConduitState>? ConduitRetained { get; private set; }
+        public IReadOnlyList<string>? PermanentlyDisabledAbilities { get; private set; }
         // Canonical live linked-boss roster, independent of UI preview copies.
-        public LifeLinkContext? LifeLinks { get; }
+        public LifeLinkContext? LifeLinks { get; private set; }
         public bool ShouldSerializeLifeLinks() => LifeLinks != null;
         public CombatContext(CardCycleState cards, UnityRng battleRng, int gold, int nextCardId, int maxHandSize,
             IReadOnlyList<CombatStatus>? statusRules = null, BattleStatistics? statistics = null, IReadOnlyList<CardInstanceState>? cardInstances = null,
@@ -74,8 +83,8 @@ namespace MonsterTrain2Poju.Model
             LifeLinkContext? lifeLinks = null)
         { Cards = cards; BattleRng = battleRng; Gold = gold; NextCardId = nextCardId; MaxHandSize = maxHandSize;
             StatusRules = Array.AsReadOnly((statusRules ?? Array.Empty<CombatStatus>()).ToArray());
-            Statistics = cardInstances == null ? statistics : statistics?.WithOwnedCards(cardInstances.Select(card => card.InstanceId));
             CardInstances = cardInstances == null ? null : Array.AsReadOnly(cardInstances.OrderBy(card => card.InstanceId).ToArray());
+            Statistics = CardInstances == null ? statistics : statistics?.WithOwnedCards(CardInstances);
             CardRegistry = cardRegistry == null ? null : Array.AsReadOnly(cardRegistry.Concat(cardInstances ?? Array.Empty<CardInstanceState>())
                 .GroupBy(card => card.InstanceId).Select(group => group.Last()).OrderBy(card => card.InstanceId).ToArray());
             AllScenarioBossesDead = allScenarioBossesDead;
@@ -97,35 +106,46 @@ namespace MonsterTrain2Poju.Model
             ConduitRetained = conduitRetained == null ? null : Array.AsReadOnly(conduitRetained
                 .OrderBy(value => value.Contributor.UnitId).ToArray());
             PermanentlyDisabledAbilities = permanentlyDisabledAbilities == null ? null : Array.AsReadOnly(permanentlyDisabledAbilities.ToArray()); }
-        internal CombatContext WithLifeLinks(LifeLinkContext? world) => new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead,
-            NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState,
-            RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId,
-            NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, world);
-        internal CombatContext WithConduitRetained(IReadOnlyList<RetainedConduitState>? retained) => new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead,
-            NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState,
-            RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId,
-            NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, retained, LifeLinks);
-        internal CombatContext WithRelics(IReadOnlyList<CombatRelicState>? relics) => new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead,
-            NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState,
-            RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId,
-            NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CombatContext WithTriggerCounts(TriggerCountState counts) => new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead,
-            NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState,
-            RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId,
-            NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, counts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CombatContext WithResources(BattleResourceState? resources) => new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead,
-            NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState,
-            RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId,
-            NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, resources, MixState, ConduitRetained, LifeLinks);
         // The public constructor already owns and canonicalizes these collections.
         // Each fork changes a single field before publishing the copy.
-        private CombatContext Copy() => (CombatContext)MemberwiseClone();
+        private CombatContext Copy()
+        {
+            var copy = (CombatContext)MemberwiseClone();
+            copy.relicContextValidation = null;
+            return copy;
+        }
 
+        internal CombatContext WithLifeLinks(LifeLinkContext? world)
+        {
+            var copy = Copy();
+            copy.LifeLinks = world;
+            return copy;
+        }
+        internal CombatContext WithConduitRetained(IReadOnlyList<RetainedConduitState>? retained)
+        {
+            var copy = Copy();
+            copy.ConduitRetained = retained == null ? null : Array.AsReadOnly(retained.OrderBy(value => value.Contributor.UnitId).ToArray());
+            return copy;
+        }
+        internal CombatContext WithRelics(IReadOnlyList<CombatRelicState>? relics)
+        {
+            var copy = Copy();
+            copy.Relics = relics == null ? null : Array.AsReadOnly(relics.ToArray());
+            copy.relicsListValidation = null;
+            return copy;
+        }
+        internal CombatContext WithTriggerCounts(TriggerCountState counts)
+        {
+            var copy = Copy();
+            copy.TriggerCounts = counts;
+            return copy;
+        }
+        internal CombatContext WithResources(BattleResourceState? resources)
+        {
+            var copy = Copy();
+            copy.Resources = resources;
+            return copy;
+        }
         internal CombatContext WithEnchantments(EnchantmentWorld? world)
         {
             var copy = Copy();
@@ -138,10 +158,12 @@ namespace MonsterTrain2Poju.Model
             copy.NextCardId = nextCardId;
             return copy;
         }
-        internal CombatContext WithSummonCatalog(TriggeredSummonCatalog catalog) => new CombatContext(Cards, BattleRng, Gold, NextCardId,
-            MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead, NextAddedTemporaryUpgrades,
-            OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState, RoomCapacities, AbilityCardCache,
-            LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, catalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
+        internal CombatContext WithSummonCatalog(TriggeredSummonCatalog catalog)
+        {
+            var copy = Copy();
+            copy.SummonCatalog = catalog;
+            return copy;
+        }
         internal CombatContext WithNextUnitId(int nextUnitId)
         {
             var copy = Copy();
@@ -154,19 +176,30 @@ namespace MonsterTrain2Poju.Model
             copy.SpawnPoints = spawnPoints;
             return ConduitModel.Physical(this, copy);
         }
-        internal CombatContext WithLastSpawned(int? unitId) => new CombatContext(Cards, BattleRng, Gold, NextCardId,
-            MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead, NextAddedTemporaryUpgrades,
-            OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState, RoomCapacities, AbilityCardCache,
-            LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, unitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CombatContext WithAbilityActivator(int? unitId) => new CombatContext(Cards, BattleRng, Gold, NextCardId,
-            MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead, NextAddedTemporaryUpgrades,
-            OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState, RoomCapacities, AbilityCardCache, unitId, PermanentlyDisabledAbilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CombatContext WithRoomCapacities(IReadOnlyList<RoomCapacityState> capacities) => new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead,
-            NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState, capacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CombatContext WithEnergyState(BattleEnergyState state) => new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead,
-            NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, state, RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
+        internal CombatContext WithLastSpawned(int? unitId)
+        {
+            var copy = Copy();
+            copy.LastSpawnedUnitId = unitId;
+            return copy;
+        }
+        internal CombatContext WithAbilityActivator(int? unitId)
+        {
+            var copy = Copy();
+            copy.LastAbilityActivatorUnitId = unitId;
+            return copy;
+        }
+        internal CombatContext WithRoomCapacities(IReadOnlyList<RoomCapacityState> capacities)
+        {
+            var copy = Copy();
+            copy.RoomCapacities = capacities == null ? null : Array.AsReadOnly(capacities.OrderBy(room => room.RoomIndex).ToArray());
+            return copy;
+        }
+        internal CombatContext WithEnergyState(BattleEnergyState state)
+        {
+            var copy = Copy();
+            copy.EnergyState = state;
+            return copy;
+        }
         internal CombatContext WithQueryFrame(StatisticQueryFrame? frame)
             => ConduitModel.Select(WithSnapshotQueryFrame(frame), QueryFrame?.SelectedRoomIndex, frame?.SelectedRoomIndex);
         internal CombatContext WithSnapshotQueryFrame(StatisticQueryFrame? frame)
@@ -176,33 +209,142 @@ namespace MonsterTrain2Poju.Model
             copy.QueryFrame = frame;
             return copy;
         }
-        internal CombatContext WithMagicPower(IReadOnlyList<RoomMagicPower> power) => new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead,
-            NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, power, IsolatedBattlePreview, EnergyState,
-            RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId,
-            NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CombatContext WithStatistics(BattleStatistics? statistics)
+        internal CombatContext WithMagicPower(IReadOnlyList<RoomMagicPower> power)
         {
             var copy = Copy();
-            copy.Statistics = CardInstances == null ? statistics : statistics?.WithOwnedCards(CardInstances.Select(card => card.InstanceId));
+            copy.MagicPower = power == null ? null : Array.AsReadOnly(power.OrderBy(room => room.RoomIndex).ThenBy(room => room.Team).ToArray());
             return copy;
         }
-        internal CombatContext WithCardInstances(IReadOnlyList<CardInstanceState>? instances) => new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics, instances, CardRegistry, AllScenarioBossesDead, NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState, RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CombatContext WithCardRegistry(IReadOnlyList<CardInstanceState>? registry) => new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, registry, AllScenarioBossesDead, NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState, RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CardInstanceState? FindCard(int id) => CardInstances?.FirstOrDefault(card => card.InstanceId == id)
-            ?? CardRegistry?.FirstOrDefault(card => card.InstanceId == id);
-        internal CombatContext WithPermanentlyDisabledAbilities(IReadOnlyList<string> abilities) => new CombatContext(
-            Cards, BattleRng, Gold, NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry,
-            AllScenarioBossesDead, NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower,
-            IsolatedBattlePreview, EnergyState, RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, abilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CombatContext WithCard(CardInstanceState changed) => new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics,
-            CardInstances?.Select(card => card.InstanceId == changed.InstanceId ? changed : card).ToArray(),
-            CardRegistry?.Select(card => card.InstanceId == changed.InstanceId ? changed : card).ToArray(), AllScenarioBossesDead, NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState, RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CombatContext WithBossesDead() => new CombatContext(Cards, BattleRng, Gold, NextCardId,
-            MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead.HasValue ? true : (bool?)null, NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState, RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
+        internal CombatContext WithStatistics(BattleStatistics? statistics)
+        {
+            BattleStatistics? next = CardInstances == null ? statistics : statistics?.WithOwnedCards(CardInstances);
+            if (ReferenceEquals(next, Statistics)) return this;
+            var copy = Copy();
+            copy.Statistics = next;
+            return copy;
+        }
+        internal CombatContext WithCardInstances(IReadOnlyList<CardInstanceState>? instances)
+        {
+            var copy = Copy();
+            copy.CardInstances = instances == null ? null : Array.AsReadOnly(instances.OrderBy(card => card.InstanceId).ToArray());
+            copy.Statistics = copy.CardInstances == null ? Statistics : Statistics?.WithOwnedCards(copy.CardInstances);
+            if (CardRegistry != null)
+                copy.CardRegistry = Array.AsReadOnly(CardRegistry.Concat(instances ?? Array.Empty<CardInstanceState>())
+                    .GroupBy(card => card.InstanceId).Select(group => group.Last()).OrderBy(card => card.InstanceId).ToArray());
+            return copy;
+        }
+        internal CombatContext FinishCardPlay(CardCycleState cards, BattleStatistics? statistics,
+            IReadOnlyList<CardInstanceState>? resolvedInstances, IReadOnlyList<CardPileState>? piles,
+            StatisticQueryFrame? queryFrame)
+        {
+            var copy = Copy();
+            copy.Cards = cards;
+            copy.CardInstances = resolvedInstances == null ? null : Array.AsReadOnly(resolvedInstances.OrderBy(card => card.InstanceId).ToArray());
+            copy.Statistics = copy.CardInstances == null ? statistics : statistics?.WithOwnedCards(copy.CardInstances);
+            if (CardRegistry != null)
+                copy.CardRegistry = Array.AsReadOnly(CardRegistry.Concat(resolvedInstances ?? Array.Empty<CardInstanceState>())
+                    .GroupBy(card => card.InstanceId).Select(group => group.Last()).OrderBy(card => card.InstanceId).ToArray());
+            copy.OtherPiles = OtherPiles == null ? null : piles == null ? null : Array.AsReadOnly(piles.ToArray());
+            copy.QueryFrame = queryFrame;
+            return copy;
+        }
+        internal CombatContext AddCreatedCard(CardCycleState cards, UnityRng rng, int nextCardId,
+            BattleStatistics? statistics, CardInstanceState added)
+        {
+            var copy = Copy();
+            copy.Cards = cards;
+            copy.BattleRng = rng;
+            copy.NextCardId = nextCardId;
+            if (CardInstances != null)
+            {
+                var nextInstances = new CardInstanceState[CardInstances.Count + 1];
+                int i = 0;
+                while (i < CardInstances.Count && CardInstances[i].InstanceId <= added.InstanceId) { nextInstances[i] = CardInstances[i]; i++; }
+                nextInstances[i] = added;
+                for (; i < CardInstances.Count; i++) nextInstances[i + 1] = CardInstances[i];
+                copy.CardInstances = Array.AsReadOnly(nextInstances);
+                copy.Statistics = statistics?.WithOwnedCards(copy.CardInstances);
+            }
+            else copy.Statistics = statistics;
+            if (CardRegistry != null)
+                copy.CardRegistry = Array.AsReadOnly(CardRegistry.Concat(copy.CardInstances ?? Array.Empty<CardInstanceState>())
+                    .GroupBy(card => card.InstanceId).Select(group => group.Last()).OrderBy(card => card.InstanceId).ToArray());
+            copy.NextAddedTemporaryUpgrades = NextAddedTemporaryUpgrades == null ? null : EmptyUpgrades;
+            return copy;
+        }
+        internal CombatContext WithCardRegistry(IReadOnlyList<CardInstanceState>? registry)
+        {
+            var copy = Copy();
+            copy.CardRegistry = registry == null ? null : Array.AsReadOnly(registry.Concat(CardInstances ?? Array.Empty<CardInstanceState>())
+                .GroupBy(card => card.InstanceId).Select(group => group.Last()).OrderBy(card => card.InstanceId).ToArray());
+            return copy;
+        }
+        private static CardInstanceState? BinaryFindCard(IReadOnlyList<CardInstanceState>? list, int id)
+        {
+            if (list == null || list.Count == 0) return null;
+            int low = 0, high = list.Count - 1;
+            while (low <= high)
+            {
+                int mid = low + ((high - low) >> 1);
+                int current = list[mid].InstanceId;
+                if (current == id)
+                {
+                    while (mid > 0 && list[mid - 1].InstanceId == id) mid--;
+                    return list[mid];
+                }
+                if (current < id) low = mid + 1;
+                else high = mid - 1;
+            }
+            return null;
+        }
+        private static IReadOnlyList<CardInstanceState>? ReplaceCard(IReadOnlyList<CardInstanceState>? list, CardInstanceState changed, out bool modified)
+        {
+            modified = false;
+            if (list == null) return null;
+            int count = list.Count;
+            int targetId = changed.InstanceId;
+            CardInstanceState[]? next = null;
+            for (int i = 0; i < count; i++)
+            {
+                CardInstanceState item = list[i];
+                if (item.InstanceId == targetId && !ReferenceEquals(item, changed))
+                {
+                    if (next == null)
+                    {
+                        next = new CardInstanceState[count];
+                        for (int j = 0; j < i; j++) next[j] = list[j];
+                    }
+                    next[i] = changed;
+                    modified = true;
+                }
+                else if (next != null) next[i] = item;
+            }
+            return next == null ? list : Array.AsReadOnly(next);
+        }
+        internal CardInstanceState? FindCard(int id) => BinaryFindCard(CardInstances, id) ?? BinaryFindCard(CardRegistry, id);
+        internal CombatContext WithPermanentlyDisabledAbilities(IReadOnlyList<string> abilities)
+        {
+            var copy = Copy();
+            copy.PermanentlyDisabledAbilities = abilities == null ? null : Array.AsReadOnly(abilities.ToArray());
+            return copy;
+        }
+        internal CombatContext WithCard(CardInstanceState changed)
+        {
+            IReadOnlyList<CardInstanceState>? instances = ReplaceCard(CardInstances, changed, out bool instancesChanged);
+            IReadOnlyList<CardInstanceState>? registry = ReplaceCard(CardRegistry, changed, out bool registryChanged);
+            if (!instancesChanged && !registryChanged) return this;
+            var copy = Copy();
+            copy.CardInstances = instances;
+            copy.CardRegistry = registry;
+            return copy;
+        }
+        internal CombatContext WithBossesDead()
+        {
+            if (!AllScenarioBossesDead.HasValue || AllScenarioBossesDead.Value) return this;
+            var copy = Copy();
+            copy.AllScenarioBossesDead = true;
+            return copy;
+        }
         internal BattleStatistics? LiveStatistics => CardInstances?.Count == 0 ? Statistics?.RefreshDeckAfterCardTerminal() : Statistics;
         internal CombatContext WithBattleRng(UnityRng rng)
         {
@@ -210,26 +352,40 @@ namespace MonsterTrain2Poju.Model
             copy.BattleRng = rng;
             return copy;
         }
-        internal CombatContext WithCards(CardCycleState cards) => new CombatContext(cards, BattleRng, Gold, NextCardId,
-            MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead, NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState, RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CombatContext WithOtherPiles(IReadOnlyList<CardPileState> piles) => OtherPiles == null ? this : new CombatContext(Cards, BattleRng,
-            Gold, NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead, NextAddedTemporaryUpgrades, piles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState, RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
-        internal CombatContext AfterCardEffects() => (NextAddedTemporaryUpgrades == null || NextAddedTemporaryUpgrades.Count == 0) &&
-            (Cards.NextDrawUpgrades == null || Cards.NextDrawUpgrades.Count == 0) ? this : new CombatContext(NextDrawUpgradeModel.Clear(Cards), BattleRng, Gold,
-            NextCardId, MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead,
-            NextAddedTemporaryUpgrades == null ? null : Array.Empty<CardUpgradeModifier>(), OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview, EnergyState, RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities, LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics, TriggerCounts, Resources, MixState, ConduitRetained, LifeLinks);
+        internal CombatContext WithCards(CardCycleState cards)
+        {
+            var copy = Copy();
+            copy.Cards = cards;
+            return copy;
+        }
+        internal CombatContext WithOtherPiles(IReadOnlyList<CardPileState> piles)
+        {
+            if (OtherPiles == null) return this;
+            var copy = Copy();
+            copy.OtherPiles = piles == null ? null : Array.AsReadOnly(piles.ToArray());
+            return copy;
+        }
+        internal CombatContext AfterCardEffects()
+        {
+            if ((NextAddedTemporaryUpgrades == null || NextAddedTemporaryUpgrades.Count == 0) &&
+                (Cards.NextDrawUpgrades == null || Cards.NextDrawUpgrades.Count == 0)) return this;
+            var copy = Copy();
+            copy.Cards = NextDrawUpgradeModel.Clear(Cards);
+            copy.NextAddedTemporaryUpgrades = NextAddedTemporaryUpgrades == null ? null : EmptyUpgrades;
+            return copy;
+        }
         internal CombatContext WithGold(int gold)
         {
             var copy = Copy();
             copy.Gold = gold;
             return copy;
         }
-        internal CombatContext WithMixState(MixRuntimeState mixState) => new CombatContext(Cards, BattleRng, Gold, NextCardId,
-            MaxHandSize, StatusRules, Statistics, CardInstances, CardRegistry, AllScenarioBossesDead,
-            NextAddedTemporaryUpgrades, OtherPiles, QueryFrame, KillCamActivated, MagicPower, IsolatedBattlePreview,
-            EnergyState, RoomCapacities, AbilityCardCache, LastAbilityActivatorUnitId, PermanentlyDisabledAbilities,
-            LastSpawnedUnitId, NextUnitId, SpawnPoints, SummonCatalog, Enchantments, PurifyBlockedTriggers, Relics,
-            TriggerCounts, Resources, mixState, ConduitRetained, LifeLinks);
+        internal CombatContext WithMixState(MixRuntimeState mixState)
+        {
+            var copy = Copy();
+            copy.MixState = mixState;
+            return copy;
+        }
     }
 
     public sealed class CombatEffect

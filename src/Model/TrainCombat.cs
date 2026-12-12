@@ -22,29 +22,78 @@ namespace MonsterTrain2Poju.Model
         public IReadOnlyList<EnemyMovement> Movement { get; }
         public int EnemySlotsPerRoom { get; }
         public CombatContext? Context { get; }
+        private static readonly IReadOnlyList<int> EmptyCompanionBosses = Array.AsReadOnly(Array.Empty<int>());
+        private static readonly IReadOnlyList<EnemyMovement> EmptyMovement = Array.AsReadOnly(Array.Empty<EnemyMovement>());
+
         public TrainCombatState(IReadOnlyList<RoomCombatState> rooms, IReadOnlyList<EnemyMovement> movement,
             int enemySlotsPerRoom, CombatContext? context = null)
         {
-            RoomCombatState[] orderedRooms = rooms.OrderBy(room => room.RoomIndex).ToArray();
-            // Native capture enumerates movement by current floor/front-to-back order,
-            // including new lower-floor waves before surviving enemies upstairs.
-            var positions = orderedRooms.SelectMany(room => room.Units.Where(unit => unit.Team == CombatTeam.Enemy))
-                .Select((unit, index) => new { unit.Id, Index = index }).GroupBy(unit => unit.Id)
-                .ToDictionary(group => group.Key, group => group.First().Index);
-            Movement = Array.AsReadOnly(movement.OrderBy(rule => positions.TryGetValue(rule.UnitId, out int position) ? position : int.MaxValue).ToArray());
+            bool sorted = true;
+            for (int i = 1; i < rooms.Count; i++)
+                if (rooms[i].RoomIndex < rooms[i - 1].RoomIndex) { sorted = false; break; }
+            RoomCombatState[] orderedRooms = sorted ? rooms.ToArray() : rooms.OrderBy(room => room.RoomIndex).ToArray();
+            if (movement.Count == 0)
+            {
+                Movement = EmptyMovement;
+            }
+            else if (movement.Count == 1)
+            {
+                Movement = Array.AsReadOnly(new[] { movement[0] });
+            }
+            else
+            {
+                // Native capture enumerates movement by current floor/front-to-back order,
+                // including new lower-floor waves before surviving enemies upstairs.
+                var positions = new Dictionary<int, int>();
+                int pos = 0;
+                for (int r = 0; r < orderedRooms.Length; r++)
+                {
+                    IReadOnlyList<CombatUnit> units = orderedRooms[r].Units;
+                    for (int u = 0; u < units.Count; u++)
+                    {
+                        CombatUnit unit = units[u];
+                        if (unit.Team == CombatTeam.Enemy)
+                        {
+                            if (!positions.ContainsKey(unit.Id)) positions.Add(unit.Id, pos);
+                            pos++;
+                        }
+                    }
+                }
+                Movement = Array.AsReadOnly(movement.OrderBy(rule => positions.TryGetValue(rule.UnitId, out int position) ? position : int.MaxValue).ToArray());
+            }
             EnemySlotsPerRoom = enemySlotsPerRoom;
             Context = context;
-            var liveUnits = orderedRooms.SelectMany(room => room.Units).GroupBy(unit => unit.Id)
-                .ToDictionary(group => group.Key, group => group.First());
-            int[] companionBosses = Movement.Where(rule => rule.CompanionBoss).Select(rule => rule.UnitId).Distinct()
-                .Where(id => liveUnits.TryGetValue(id, out CombatUnit? unit) && unit.IsBoss == true &&
-                    (unit.Health > 0 || unit.Status("undying")?.Stacks > 0)).ToArray();
-            IReadOnlyList<int>? roster = companionBosses.Length == 0
-                ? orderedRooms.Length > 0 && orderedRooms.Any(room => room.ActiveCompanionBossIds != null)
-                    ? Array.Empty<int>() : null
-                : Array.AsReadOnly(companionBosses);
-            Rooms = Array.AsReadOnly(orderedRooms.Select(room => new RoomCombatState(room.RoomIndex, room.Deployment,
-                room.Units, room.ExternalInteractions, room.Context, room.Preview, roster)).ToArray());
+            bool hasCompanionRule = false;
+            for (int i = 0; i < Movement.Count; i++)
+                if (Movement[i].CompanionBoss) { hasCompanionRule = true; break; }
+            IReadOnlyList<int>? roster = null;
+            if (hasCompanionRule)
+            {
+                var liveUnits = new Dictionary<int, CombatUnit>();
+                for (int r = 0; r < orderedRooms.Length; r++)
+                {
+                    IReadOnlyList<CombatUnit> units = orderedRooms[r].Units;
+                    for (int u = 0; u < units.Count; u++)
+                        if (!liveUnits.ContainsKey(units[u].Id)) liveUnits.Add(units[u].Id, units[u]);
+                }
+                int[] companionBosses = Movement.Where(rule => rule.CompanionBoss).Select(rule => rule.UnitId).Distinct()
+                    .Where(id => liveUnits.TryGetValue(id, out CombatUnit? unit) && unit.IsBoss == true &&
+                        (unit.Health > 0 || unit.Status("undying")?.Stacks > 0)).ToArray();
+                if (companionBosses.Length > 0) roster = Array.AsReadOnly(companionBosses);
+            }
+            if (roster == null && orderedRooms.Length > 0)
+            {
+                for (int r = 0; r < orderedRooms.Length; r++)
+                    if (orderedRooms[r].ActiveCompanionBossIds != null) { roster = EmptyCompanionBosses; break; }
+            }
+            for (int r = 0; r < orderedRooms.Length; r++)
+            {
+                RoomCombatState room = orderedRooms[r];
+                if (roster == null && room.ActiveCompanionBossIds == null) continue;
+                if (roster != null && room.ActiveCompanionBossIds != null && roster.Count == 0 && room.ActiveCompanionBossIds.Count == 0) continue;
+                orderedRooms[r] = room.WithCompanionBosses(roster);
+            }
+            Rooms = Array.AsReadOnly(orderedRooms);
         }
     }
 

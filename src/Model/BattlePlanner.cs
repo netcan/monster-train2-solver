@@ -155,7 +155,7 @@ namespace MonsterTrain2Poju.Model
             BattlePlannerOptions? options, Func<BattleTurnState, RoomOutcome, double>? evaluate,
             CancellationToken cancellationToken, bool optimizeTransitions, BattleEarlyStop? earlyStop = null,
             bool cacheTrainValidation = true, Func<bool>? timeLimitReached = null, bool tryBossTargetAlternate = false,
-            IReadOnlyList<int>? secondaryDeploymentRooms = null)
+            IReadOnlyList<int>? secondaryDeploymentRooms = null, bool includeSharedBaselines = true)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (stateKey == null) throw new ArgumentNullException(nameof(stateKey));
@@ -170,6 +170,8 @@ namespace MonsterTrain2Poju.Model
             int nodes = 0, duplicates = 0, pruned = 0, beamNodes = 0;
             bool timedOut = false, cancelled = false, nodeLimit = false, actionLimit = false, stepLimit = false;
             var seen = new HashSet<string>(StringComparer.Ordinal);
+            var seedStates = new HashSet<string>(StringComparer.Ordinal);
+            var seedTurn0States = new List<BattleTurnState>();
             var unsupported = new List<UnsupportedActionAttempt>();
             var unsupportedKeys = new HashSet<string>(StringComparer.Ordinal);
             var root = new Node(source, RoomOutcome.Exchanged, Array.Empty<BattleSearchStep>(), 0, 0, Score(source, RoomOutcome.Exchanged));
@@ -255,6 +257,34 @@ namespace MonsterTrain2Poju.Model
                 }
                 return baseline;
             }
+            Node TacticalRollout(Node current, int room)
+            {
+                while (!Stop() && current.Turns < maxTurns && !Terminal(current) && CanExpand(current))
+                {
+                    nodes++;
+                    SupportedActionCandidate? chosen = null;
+                    if (current.Actions < options.MaxActionsPerTurn)
+                    {
+                        chosen = workspace.Choose(current.State, out IReadOnlyList<UnsupportedActionAttempt> omitted,
+                            room, StopTransitions);
+                        foreach (UnsupportedActionAttempt attempt in omitted) Unsupported(attempt);
+                    }
+                    else actionLimit = true;
+                    if (chosen != null)
+                        current = Child(current, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false));
+                    else
+                    {
+                        if (cancellationToken.IsCancellationRequested || earlyStop?.Reached == true) break;
+                        BattleEndTurnCandidate? ended = BestEndTurn(current.State);
+                        if (ended == null) break;
+                        current = Child(current, ended.Result.State!, ended.Result.Outcome, ended.Step);
+                    }
+                    if (current.Turns == 0) seedStates.Add(current.Turns + "|" + stateKey(current.State));
+                    Consider(current);
+                }
+                return current;
+            }
+
             // Build a useful current-turn route before the no-card forecast.
             // Native cold-start EndTurns can consume the whole soft budget;
             // an empty-tower defeat must not prevent trying a legal deployment.
@@ -301,8 +331,10 @@ namespace MonsterTrain2Poju.Model
                     // One atomic candidate can consume the soft time budget.
                     // Finish its first turn before publishing a shorter window;
                     // cancellation and the hard node limit still take priority.
-                    if (tactical.Steps.Count == 1) Rollout(tactical, options.AllowShorterHorizon ? 1 : maxTurns,
-                        finishFirstTurn: options.AllowShorterHorizon);
+                    if (tactical.Turns == 0) seedTurn0States.Add(tactical.State);
+                    if (tactical.Steps.Count == 1)
+                        Rollout(tactical, options.AllowShorterHorizon ? 1 : maxTurns,
+                            finishFirstTurn: options.AllowShorterHorizon);
                 }
                 // A winning seed remains an incumbent; use the remaining budget
                 // to seek a win that preserves more Pyre health.
@@ -372,6 +404,7 @@ namespace MonsterTrain2Poju.Model
                     // several units. Later turns first finish their card sequence:
                     // forecasting immediately after a free ability/draw can spend
                     // the budget before the seed reaches its damaging or X card.
+                    if (strength.Turns == 0) seedTurn0States.Add(strength.State);
                     if (source.Spawn.Turn == 0 && strength.Steps.Count == 1)
                         Rollout(strength, options.AllowShorterHorizon ? 1 : maxTurns,
                             finishFirstTurn: options.AllowShorterHorizon);
@@ -487,49 +520,58 @@ namespace MonsterTrain2Poju.Model
                             if (ended == null) break;
                             alternate = Child(alternate, ended.Result.State!, ended.Result.Outcome, ended.Step);
                         }
+                        if (alternate.Turns == 0) seedTurn0States.Add(alternate.State);
                         Consider(alternate);
                     }
                 }
             }
 
-            Rollout(root);
-
-            // Seed the existing fixed play policy as well as the no-card path.
-            // Reuse its cached successors rather than applying a selected card
-            // twice. Forecast the first play once, then spend the budget on
-            // completing the seed instead of re-ending the same future turns
-            // after every card. The no-card horizon remains an executable
-            // fallback if either seed cannot finish in time.
-            Node policy = root;
-            while (!Stop() && policy.Turns < maxTurns && !Terminal(policy) && CanExpand(policy))
+            if (includeSharedBaselines)
             {
-                nodes++;
-                SupportedActionCandidate? chosen = null;
-                if (policy.Actions < options.MaxActionsPerTurn)
+                Rollout(root);
+
+                // Seed the existing fixed play policy as well as the no-card path.
+                // Reuse its cached successors rather than applying a selected card
+                // twice. Forecast the first play once, then spend the budget on
+                // completing the seed instead of re-ending the same future turns
+                // after every card. The no-card horizon remains an executable
+                // fallback if either seed cannot finish in time.
+                Node policy = root;
+                while (!Stop() && policy.Turns < maxTurns && !Terminal(policy) && CanExpand(policy))
                 {
-                    chosen = workspace.ChoosePolicy(policy.State, out IReadOnlyList<UnsupportedActionAttempt> omitted, StopTransitions);
-                    foreach (UnsupportedActionAttempt attempt in omitted) Unsupported(attempt);
+                    nodes++;
+                    SupportedActionCandidate? chosen = null;
+                    if (policy.Actions < options.MaxActionsPerTurn)
+                    {
+                        chosen = workspace.ChoosePolicy(policy.State, out IReadOnlyList<UnsupportedActionAttempt> omitted, StopTransitions);
+                        foreach (UnsupportedActionAttempt attempt in omitted) Unsupported(attempt);
+                    }
+                    else actionLimit = true;
+                    if (chosen != null)
+                    {
+                        policy = Child(policy, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false));
+                        Consider(policy);
+                        if (policy.Steps.Count == 1) Rollout(policy);
+                    }
+                    else
+                    {
+                        if (StopTransitions()) break;
+                        BattleEndTurnCandidate? ended = BestEndTurn(policy.State);
+                        if (ended == null) break;
+                        policy = Child(policy, ended.Result.State!, ended.Result.Outcome, ended.Step);
+                        Consider(policy);
+                    }
                 }
-                else actionLimit = true;
-                if (chosen != null)
-                {
-                    policy = Child(policy, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false));
-                    Consider(policy);
-                    if (policy.Steps.Count == 1) Rollout(policy);
-                }
-                else
-                {
-                    if (StopTransitions()) break;
-                    BattleEndTurnCandidate? ended = BestEndTurn(policy.State);
-                    if (ended == null) break;
-                    policy = Child(policy, ended.Result.State!, ended.Result.Outcome, ended.Step);
-                    Consider(policy);
-                }
+                if (policy.Turns >= maxTurns || Terminal(policy)) policyBaselineScore = policy.Score;
             }
-            if (policy.Turns >= maxTurns || Terminal(policy)) policyBaselineScore = policy.Score;
 
             var frontier = new List<Node> { root };
-            if (!Stop()) seen.Add("0|" + stateKey(source));
+            if (!Stop())
+            {
+                seen.Add("0|" + stateKey(source));
+                for (int i = 0; i < seedTurn0States.Count; i++)
+                    seedStates.Add("0|" + stateKey(seedTurn0States[i]));
+            }
             while (frontier.Count > 0 && !Stop())
             {
                 var next = new List<Node>();
@@ -543,7 +585,7 @@ namespace MonsterTrain2Poju.Model
                     {
                         BattleActionEnumeration actions = workspace.Enumerate(node.State, shouldStop: StopTransitions);
                         foreach (UnsupportedActionAttempt attempt in actions.UnsupportedAttempts) Unsupported(attempt);
-                        var children = new List<Node>();
+                        var children = new List<(Node Child, string? Key)>();
                         foreach (SupportedActionCandidate candidate in actions.SupportedCandidates)
                         {
                             // The enumeration already owns these simulated successors.
@@ -551,11 +593,28 @@ namespace MonsterTrain2Poju.Model
                             // can still affect the best complete forecast.
                             if (cancellationToken.IsCancellationRequested || earlyStop?.Reached == true) break;
                             Node child = Child(node, candidate.Result.State!, candidate.Result.Outcome, new BattleSearchStep(candidate.Action, false));
-                            children.Add(child); Add(child);
+                            string? key = Add(child);
+                            children.Add((child, key));
                         }
-                        // Short deterministic continuations turn promising partial
-                        // branches into executable horizon recommendations early.
-                        foreach (Node child in children.OrderBy(child => child.Score).ThenBy(child => child.PositionCost).Take(2)) Rollout(child);
+                        // Empty-hand EndTurn rollouts from a partial hand discard
+                        // remaining playable cards and can mislead bounded lookahead.
+                        // Continue the best divergent branch with the tactical policy
+                        // so remaining budget evaluates complete alternative lines.
+                        int rolloutRoom = runStrengthSeed ? strengthRoom : options.PreferredDeploymentRoom;
+                        foreach (var entry in children.OrderBy(item => item.Child.Score).ThenBy(item => item.Child.PositionCost))
+                        {
+                            Node child = entry.Child;
+                            if (Stop()) break;
+                            if (Terminal(child) || child.Turns >= maxTurns || !CanExpand(child)) continue;
+                            string childKey = entry.Key ?? (child.Turns + "|" + stateKey(child.State));
+                            if (!seedStates.Add(childKey)) continue;
+                            int childRoom = child.Turns == 0 && child.Steps.Count == 1 && child.Steps[0].Action is { } first &&
+                                child.State.Spawn.Train.Rooms.Any(room => room.RoomIndex == first.RoomIndex &&
+                                    room.Units.Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && unit.Health > 0))
+                                ? first.RoomIndex : rolloutRoom;
+                            TacticalRollout(child, childRoom);
+                            break;
+                        }
                     }
                     else actionLimit = true;
                     if (StopTransitions()) break;
@@ -567,13 +626,14 @@ namespace MonsterTrain2Poju.Model
                 pruned += Math.Max(0, next.Count - options.BeamWidth);
                 frontier = next.Take(options.BeamWidth).ToList();
 
-                void Add(Node child)
+                string? Add(Node child)
                 {
                     Consider(child);
-                    if (Terminal(child) || child.Turns >= maxTurns || !CanExpand(child)) return;
+                    if (Terminal(child) || child.Turns >= maxTurns || !CanExpand(child)) return null;
                     string key = child.Turns + "|" + stateKey(child.State);
-                    if (!seen.Add(key)) { duplicates++; return; }
+                    if (!seen.Add(key)) { duplicates++; return key; }
                     next.Add(child);
+                    return key;
                 }
             }
             // Cancellation/time can occur inside one atomic model expansion.

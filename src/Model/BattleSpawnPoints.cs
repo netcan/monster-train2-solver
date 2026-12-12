@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 
 namespace MonsterTrain2Poju.Model
 {
@@ -19,6 +20,10 @@ namespace MonsterTrain2Poju.Model
     // supplied by the actual operation's combat actors rather than duplicated here.
     public sealed class BattleSpawnPoints
     {
+        private int cachedMaxValidUnitId = -1;
+        internal int GetCachedMaxValidUnitId() => Volatile.Read(ref cachedMaxValidUnitId);
+        internal void SetCachedMaxValidUnitId(int maxUnitId) => Volatile.Write(ref cachedMaxValidUnitId, maxUnitId);
+
         public IReadOnlyList<SpawnPointGroupState> Groups { get; }
         public IReadOnlyList<UnitSpawnPointState> Units { get; }
         public int? NextPreviewCopyId { get; }
@@ -30,8 +35,20 @@ namespace MonsterTrain2Poju.Model
             int? nextPreviewCopyId = null)
         { Groups = Array.AsReadOnly(groups.OrderBy(group => group.RoomIndex).ThenBy(group => group.Team).ThenBy(group => group.PreviewCopyId).ToArray());
             Units = Array.AsReadOnly(units.OrderBy(unit => unit.UnitId).ToArray()); NextPreviewCopyId = nextPreviewCopyId; }
-        public SpawnPointGroupState? Group(int roomIndex, CombatTeam team, int? previewCopyId = null) =>
-            Groups.SingleOrDefault(group => group.RoomIndex == roomIndex && group.Team == team && group.PreviewCopyId == previewCopyId);
+        public SpawnPointGroupState? Group(int roomIndex, CombatTeam team, int? previewCopyId = null)
+        {
+            SpawnPointGroupState? match = null;
+            for (int i = 0; i < Groups.Count; i++)
+            {
+                SpawnPointGroupState group = Groups[i];
+                if (group.RoomIndex == roomIndex && group.Team == team && group.PreviewCopyId == previewCopyId)
+                {
+                    if (match != null) throw new InvalidOperationException("Sequence contains more than one matching element");
+                    match = group;
+                }
+            }
+            return match;
+        }
         public int FirstEmpty(int roomIndex, CombatTeam team)
             => FirstEmpty(roomIndex, team, fromBack: false);
         internal int FirstEmpty(int roomIndex, CombatTeam team, bool fromBack)
@@ -142,33 +159,81 @@ namespace MonsterTrain2Poju.Model
             return new BattleSpawnPointResult(points);
         }
 
+        private static bool ContainsUnitIdSorted(IReadOnlyList<UnitSpawnPointState> units, int id)
+        {
+            int low = 0, high = units.Count - 1;
+            while (low <= high)
+            {
+                int mid = low + ((high - low) >> 1);
+                int cur = units[mid].UnitId;
+                if (cur == id) return true;
+                if (cur < id) low = mid + 1;
+                else high = mid - 1;
+            }
+            return false;
+        }
         internal static string? Validate(BattleSpawnPoints source, int? nextUnitId)
         {
-            if (!nextUnitId.HasValue || source.Units.Any(unit => unit.UnitId <= 0 || unit.UnitId >= nextUnitId.Value) ||
-                source.Units.Select(unit => unit.UnitId).Distinct().Count() != source.Units.Count ||
-                source.Groups.Select(group => (group.RoomIndex, group.Team, group.PreviewCopyId)).Distinct().Count() != source.Groups.Count)
+            int cachedMax = source.GetCachedMaxValidUnitId();
+            if (cachedMax >= 0 && nextUnitId.HasValue && cachedMax < nextUnitId.Value) return null;
+            int unitCount = source.Units.Count;
+            int groupCount = source.Groups.Count;
+            int maxUnitId = 0;
+            bool badIdentity = !nextUnitId.HasValue;
+            for (int i = 0; !badIdentity && i < unitCount; i++)
+            {
+                int id = source.Units[i].UnitId;
+                if (id <= 0 || id >= nextUnitId!.Value || i > 0 && id == source.Units[i - 1].UnitId) badIdentity = true;
+                if (id > maxUnitId) maxUnitId = id;
+            }
+            for (int i = 1; !badIdentity && i < groupCount; i++)
+            {
+                SpawnPointGroupState prev = source.Groups[i - 1], cur = source.Groups[i];
+                if (cur.RoomIndex == prev.RoomIndex && cur.Team == prev.Team && cur.PreviewCopyId == prev.PreviewCopyId)
+                    badIdentity = true;
+            }
+            if (badIdentity)
                 return "Invalid retained physical identities or missing shared counter: next=" + nextUnitId +
                     ", retained=" + string.Join(",", source.Units.Select(unit => unit.UnitId)) + ".";
-            if (source.NextPreviewCopyId <= 0 || source.Groups.Any(group => group.PreviewCopyId >= source.NextPreviewCopyId))
-                return "Invalid copied point identity counter.";
-            var ids = source.Units.Select(unit => unit.UnitId).ToHashSet();
-            if (source.Groups.Any(group => group.PreviewCopyId <= 0 || group.InnerCount < 1 || group.GroupCount < 0 ||
-                Math.Max(group.InnerCount, group.GroupCount) > group.Occupants.Count || group.Outside.Count != group.Occupants.Count ||
-                group.Occupants.Any(id => id < 0 || id > 0 && !ids.Contains(id)))) return "Invalid physical point layout.";
-            foreach (UnitSpawnPointState owner in source.Units)
-            foreach (SpawnPointReference reference in new[] { owner.Current, owner.LastKnown }.Where(point => point != null).Cast<SpawnPointReference>())
+            if (source.NextPreviewCopyId <= 0) return "Invalid copied point identity counter.";
+            for (int i = 0; i < groupCount; i++)
+                if (source.Groups[i].PreviewCopyId >= source.NextPreviewCopyId)
+                    return "Invalid copied point identity counter.";
+            for (int i = 0; i < groupCount; i++)
             {
-                if (reference.OuterBossAnchor)
+                SpawnPointGroupState group = source.Groups[i];
+                if (group.PreviewCopyId <= 0 || group.InnerCount < 1 || group.GroupCount < 0 ||
+                    Math.Max(group.InnerCount, group.GroupCount) > group.Occupants.Count || group.Outside.Count != group.Occupants.Count)
+                    return "Invalid physical point layout.";
+                for (int j = 0; j < group.Occupants.Count; j++)
                 {
-                    if (!owner.OuterBoss || reference.Team != CombatTeam.Enemy || reference.Index != 0 || reference.PreviewCopyId.HasValue ||
-                        !source.Groups.Any(group => group.RoomIndex == reference.RoomIndex))
-                        return "Invalid outer Boss anchor reference.";
-                    continue;
+                    int occ = group.Occupants[j];
+                    if (occ < 0 || occ > 0 && !ContainsUnitIdSorted(source.Units, occ))
+                        return "Invalid physical point layout.";
                 }
-                var group = source.Group(reference.RoomIndex, reference.Team, reference.PreviewCopyId);
-                if (group == null || reference.Index < 0 || reference.Index >= group.Occupants.Count)
-                    return "Uncaptured retained physical reference.";
             }
+            for (int i = 0; i < unitCount; i++)
+            {
+                UnitSpawnPointState owner = source.Units[i];
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    SpawnPointReference? reference = pass == 0 ? owner.Current : owner.LastKnown;
+                    if (reference == null) continue;
+                    if (reference.OuterBossAnchor)
+                    {
+                        bool hasRoom = false;
+                        for (int g = 0; g < groupCount; g++)
+                            if (source.Groups[g].RoomIndex == reference.RoomIndex) { hasRoom = true; break; }
+                        if (!owner.OuterBoss || reference.Team != CombatTeam.Enemy || reference.Index != 0 || reference.PreviewCopyId.HasValue || !hasRoom)
+                            return "Invalid outer Boss anchor reference.";
+                        continue;
+                    }
+                    SpawnPointGroupState? group = source.Group(reference.RoomIndex, reference.Team, reference.PreviewCopyId);
+                    if (group == null || reference.Index < 0 || reference.Index >= group.Occupants.Count)
+                        return "Uncaptured retained physical reference.";
+                }
+            }
+            source.SetCachedMaxValidUnitId(maxUnitId);
             return null;
         }
         internal static BattleSpawnPointResult Apply(BattleSpawnPoints source, RoomCombatState room, string operation,
