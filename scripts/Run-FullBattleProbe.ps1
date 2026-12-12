@@ -6532,10 +6532,22 @@ if ($AdvisorPresentation -and -not $RollingInput) {
         $presentation.ReusedPublications -lt 1 -or $presentation.ScrolledPublications -lt 1 -or $presentation.Resets -lt 1 -or
         $presentation.BudgetChanges -lt 4 -or $presentation.CollapsedTurnResets -lt 1 -or
         $presentation.CardIdentityChecks -lt 4 -or $presentation.CardHoverChecks -lt 5 -or
-        $presentation.ForecastScopeChecks -lt 7 -or
-        -not (Select-String -LiteralPath $unityLog -Pattern 'PLAYER-ADVISOR-PRESENTATION-PASS' -Quiet)) {
+        $presentation.ForecastScopeChecks -lt 7 -or $presentation.DebugSnapshotChecks -lt 1 -or
+        -not (Select-String -LiteralPath $unityLog -Pattern 'PLAYER-ADVISOR-PRESENTATION-PASS' -Quiet) -or
+        -not (Select-String -LiteralPath $unityLog -Pattern 'PLAYER-ADVISOR-DEBUG-SNAPSHOT-PASS' -Quiet)) {
         throw 'Player UI did not retain pending text and reading position across native inputs and reused publications.'
     }
+    $guidance = $trace.PlayerAdvisor.Guidance
+    if ($null -eq $guidance -or -not $guidance.Passed -or
+        $guidance.PersistentCardChecks -lt 1 -or $guidance.PlacementChecks -lt 1 -or
+        $guidance.DeselectChecks -lt 1 -or $guidance.RaycastChecks -lt 1 -or
+        $guidance.DimChecks -lt 1 -or $guidance.ProjectionChecks -lt 1 -or
+        $guidance.NativePurityChecks -lt 1 -or
+        -not (Select-String -LiteralPath $unityLog -Pattern 'PLAYER-ADVISOR-GUIDANCE-PASS' -Quiet)) {
+        $guidanceError = if ($guidance -and $guidance.Error) { " Error: $($guidance.Error)" } else { '' }
+        throw "Player guidance highlight did not pass native selection acceptance.$guidanceError"
+    }
+    Write-Output "PLAYER-GUIDANCE-PASS persistent=$($guidance.PersistentCardChecks) placement=$($guidance.PlacementChecks) deselect=$($guidance.DeselectChecks) dim=$($guidance.DimChecks) projection=$($guidance.ProjectionChecks) purity=$($guidance.NativePurityChecks)"
     & (Join-Path $PSScriptRoot 'Check-AdviceDiagnosticHistory.ps1') `
         -Directory (Join-Path $profile 'PojuAdvisor/diagnostics') `
         -CardPlays @($trace.Actions).Count -EndTurns @($trace.Turns).Count `

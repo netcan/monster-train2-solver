@@ -44,7 +44,7 @@ try {
         $metadata = [Reflection.Metadata.PEReaderExtensions]::GetMetadataReader($pe)
         $types = @($metadata.TypeDefinitions | ForEach-Object { $metadata.GetString($metadata.GetTypeDefinition($_).Name) })
         if ($types -notcontains 'AdvisorPlugin' -or $types -contains 'ProbePlugin' -or $types -contains 'NativeReplayScenario' -or
-            $types -contains 'PlayerAdvisorProbe') {
+            $types -contains 'PlayerAdvisorProbe' -or $types -contains 'AdvisorGuidanceProbe') {
             throw 'Player assembly includes a missing or development entry point.'
         }
     } finally { $pe.Dispose(); $bytes.Dispose() }

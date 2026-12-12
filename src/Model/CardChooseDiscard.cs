@@ -93,7 +93,8 @@ namespace MonsterTrain2Poju.Model
         }
 
         public static CardChooseDiscardResult Apply(CombatContext source, CardActionEffect effect, int sourceCardId,
-            int effectIndex, BattlePlayRules? definitions, int roomIndex, int? selectedCardId)
+            int effectIndex, BattlePlayRules? definitions, int roomIndex, int? selectedCardId,
+            Func<CombatContext, int, HandRemovalResult>? onTreasure = null)
         {
             IReadOnlyList<int> eligible = EligibleCards(source, effect, sourceCardId, out string? error);
             if (error != null) return Unsupported(error);
@@ -174,7 +175,7 @@ namespace MonsterTrain2Poju.Model
             }
             HandRemovalResult removed = HandRemovalModel.Apply(context, effect.Value == 0 ? 0 : 1,
                 sourceCardId, effectIndex, definitions, context.OtherPiles, selectedCardIds: [selectedCardId.Value],
-                effectCounterType: null);
+                effectCounterType: null, onTreasure: onTreasure);
             return removed.Supported ? new CardChooseDiscardResult(removed.Context, removed.OtherPiles) :
                 Unsupported(removed.UnsupportedReason!);
         }

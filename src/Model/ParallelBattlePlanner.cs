@@ -21,16 +21,21 @@ namespace MonsterTrain2Poju.Model
             BattleEarlyStop? earlyStop = options.StopAtBestPyreHealth ? BattleEarlyStop.Create(source, cancellationToken) : null;
             var results = new BattlePlanResult[count];
             var errors = new Exception?[count];
-            int[] rooms = source.PlayRules?.Rooms.Select(room => room.RoomIndex)
-                .Where(room => room != options.PreferredDeploymentRoom).OrderBy(room => room).ToArray() ?? Array.Empty<int>();
+            int[] deployableAlternates = source.PlayRules?.Rooms
+                .Where(room => room.Enabled && !room.IsPyre && !room.SummonBlocked && room.RoomIndex != options.PreferredDeploymentRoom)
+                .Select(room => room.RoomIndex).OrderBy(room => room).ToArray() ?? Array.Empty<int>();
+            int[] rooms = deployableAlternates.Length > 0 ? deployableAlternates :
+                source.PlayRules?.Rooms.Select(room => room.RoomIndex)
+                    .Where(room => room != options.PreferredDeploymentRoom).OrderBy(room => room).ToArray() ?? Array.Empty<int>();
+            bool openingDeployment = options.SearchToBattleEnd && options.AllowShorterHorizon && source.Spawn.Turn == 0 &&
+                !source.Spawn.Train.Rooms.SelectMany(room => room.Units)
+                    .Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && unit.Health > 0);
             // Give each opening worker a fixed floor. The adaptive ordinary
             // seed can otherwise duplicate the tactical worker's top floor,
             // or both can abandon it after the same short lower-floor forecast.
             // Both fixed policies retain all legal alternatives in their search.
-            bool splitOpeningFloors = count > 1 && options.SearchToBattleEnd && options.AllowShorterHorizon &&
-                !options.UseTacticalSeed && options.PreferredDeploymentRoom == 2 && source.Spawn.Turn == 0 &&
-                !source.Spawn.Train.Rooms.SelectMany(room => room.Units)
-                    .Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && unit.Health > 0);
+            bool splitOpeningFloors = count > 1 && openingDeployment &&
+                !options.UseTacticalSeed && options.PreferredDeploymentRoom == 2;
             // Once scheduled arrivals are exhausted, use the alternate worker to
             // reach terminal states before the beam ranks intermediate positions.
             bool exploreTerminalRoutes = count > 1 && options.SearchToBattleEnd && source.Spawn.Turn > 0 &&
@@ -61,8 +66,11 @@ namespace MonsterTrain2Poju.Model
                         bool tryBossTargetAlternate = index == 1 && !options.UseTacticalSeed &&
                             options.SearchToBattleEnd && options.AllowShorterHorizon && source.Spawn.Turn > 0 &&
                             !source.Spawn.Looping && source.Spawn.Waves.Count - source.Spawn.Phase is 1 or 2;
+                        int[]? secondaryRooms = openingDeployment
+                            ? (count == 1 ? deployableAlternates : index == 1 && deployableAlternates.Length > 1 ? deployableAlternates.Skip(1).ToArray() : null)
+                            : null;
                         results[index] = BattlePlanner.PlanCore(source, keys.Key, branchOptions, null, cancellationToken, true, earlyStop,
-                            tryBossTargetAlternate: tryBossTargetAlternate);
+                            tryBossTargetAlternate: tryBossTargetAlternate, secondaryDeploymentRooms: secondaryRooms);
                     }
                 }
                 catch (Exception error) { errors[index] = error; }

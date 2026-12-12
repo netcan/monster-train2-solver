@@ -33,6 +33,9 @@ namespace MonsterTrain2Poju.Probe
         private readonly bool playerSession;
         private readonly bool pauseWhenHidden;
         private readonly KeyCode toggleKey;
+        private readonly bool debugSnapshots;
+        private readonly KeyCode debugSnapshotKey;
+        private BattleAdvice? debugSnapshotAdvice;
         private bool ManualSession => playerSession || Environment.GetEnvironmentVariable("MT2_PROBE_SCENARIO") == "advisor";
         private GameObject canvas = null!;
         private GameObject panel = null!;
@@ -142,6 +145,8 @@ namespace MonsterTrain2Poju.Probe
             playerSession = settings != null;
             pauseWhenHidden = settings?.PauseWhenHidden ?? true;
             toggleKey = settings?.ToggleKey ?? KeyCode.F8;
+            debugSnapshots = settings?.DebugSnapshots ?? Environment.GetEnvironmentVariable("MT2_ADVISOR_DEBUG") == "1";
+            debugSnapshotKey = settings?.DebugSnapshotKey ?? KeyCode.F9;
             horizon = settings?.Horizon ?? int.Parse(Environment.GetEnvironmentVariable("MT2_PROBE_PLANNER_HORIZON") ?? "3");
             timeLimitMs = settings?.TimeLimitMs ?? int.Parse(Environment.GetEnvironmentVariable("MT2_PROBE_PLANNER_TIME_LIMIT_MS") ?? "3000");
             readTimeLimitMs = settings?.ReadTimeLimitMs;
@@ -225,6 +230,7 @@ namespace MonsterTrain2Poju.Probe
             cardHover.CanHover = () => displayed != null && ReferenceEquals(displayed, session.Current) &&
                 !paused && panelVisible && !captureNeeded && !selectionPending && preparation == null &&
                 AllGameManagers.Instance?.GetSaveManager()?.PreviewMode == false && !PreviewRngIsolation.Active;
+            CreateGuidanceUi(font);
             Text Button(string title, float x, Action click, bool launcher = false, float y = 315)
             {
                 var button = new GameObject(title, typeof(RectTransform), typeof(Image), typeof(Button));
@@ -264,7 +270,10 @@ namespace MonsterTrain2Poju.Probe
         }
 
         internal void Keyboard()
-        { if (canvas != null && Input.GetKeyDown(toggleKey)) SetPanelVisible(!panelVisible); }
+        {
+            if (canvas != null && Input.GetKeyDown(toggleKey)) SetPanelVisible(!panelVisible);
+            if (debugSnapshots && Input.GetKeyDown(debugSnapshotKey)) WriteDebugSnapshot("manual");
+        }
 
         private void SetSearchTimeLimit(int value)
         {
@@ -278,6 +287,7 @@ namespace MonsterTrain2Poju.Probe
             if (panelVisible == visible) return;
             panelVisible = visible;
             if (panel != null) panel.SetActive(visible);
+            if (!visible) HideGuidance();
             if (toggleLabel != null) toggleLabel.text = visible ? "隐藏破局建议" : "显示破局建议";
             if (pauseWhenHidden) Invalidate();
         }
@@ -318,6 +328,7 @@ namespace MonsterTrain2Poju.Probe
             ClearElixirChoice();
             showingCardChoice = false;
             cardHover.Entries.Clear(); cardHover.Clear();
+            HideGuidance();
             SetPending(false);
             if (body != null) body.text = message;
         }
@@ -347,6 +358,7 @@ namespace MonsterTrain2Poju.Probe
                 if (pauseLabel != null) pauseLabel.text = "恢复建议";
                 ShowMessage("建议暂时停止，可继续手动操作。\n点击重新计算后恢复建议。");
             }
+            finally { RefreshGuidance(); }
         }
 
         private void TickCore()
@@ -543,6 +555,7 @@ namespace MonsterTrain2Poju.Probe
                 if (!preserveScroll) planScroll.StopMovement();
                 planScroll.verticalNormalizedPosition = scroll;
                 SetPending(false);
+                MaybeWriteDebugSnapshot();
                 publishedGeneration = session.Generation;
                 RecordDiagnosticView("advice");
                 Publications.Add(new Publication { Generation = session.Generation, Turn = displayed.Root.Spawn.Turn,

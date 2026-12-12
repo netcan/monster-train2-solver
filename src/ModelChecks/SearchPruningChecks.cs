@@ -56,6 +56,14 @@ internal static class SearchPruningChecks
             Require(ReferenceEquals(ended, workspace.EndTurn(root)) && workspace.Metrics.CachedEndTurns == 1 &&
                 keys.Key(root) == parent && JsonSerializer.Serialize(root) == serializedParent,
                 "EndTurn cache missed or changed native parent/RNG.");
+            int beforePolicies = workspace.Metrics.CachedPolicies;
+            var tacticalFirst = workspace.Choose(root, out _, 2);
+            var tacticalSecond = workspace.Choose(root, out _, 2);
+            var fixedFirst = workspace.ChoosePolicy(root, out _);
+            var fixedSecond = workspace.ChoosePolicy(root, out _);
+            Require(ReferenceEquals(tacticalFirst, tacticalSecond) && ReferenceEquals(fixedFirst, fixedSecond) &&
+                workspace.Metrics.CachedPolicies == beforePolicies + 2,
+                "Policy cache missed on repeated queries for the same immutable state.");
             var metrics = workspace.Metrics;
             Require(metrics.CandidateRequests == metrics.SimulatedCandidates + metrics.CachedCandidates + metrics.PrefilteredCandidates,
                 "Candidate metrics do not account for all requested transitions.");
@@ -88,7 +96,8 @@ internal static class SearchPruningChecks
         var improved = results.First(x => x.Optimized).Plan.SearchMetrics;
         Require(JsonSerializer.Serialize(opening) == openingJson, "Controlled search comparison mutated the parent.");
         Require(improved.SimulatedCandidates < baseline.SimulatedCandidates && improved.SimulatedEndTurns < baseline.SimulatedEndTurns &&
-            improved.PrefilteredCandidates > 0 && improved.CachedPolicies > 0, "Optimization did not eliminate real repeated/illegal work.");
+            improved.PrefilteredCandidates > 0 && (improved.CachedCandidates > 0 || improved.CachedPolicies > 0),
+            "Optimization did not eliminate real repeated/illegal work.");
         double oldMs = results.Where(x => !x.Optimized).Average(x => x.Plan.Elapsed.TotalMilliseconds);
         double newMs = results.Where(x => x.Optimized).Average(x => x.Plan.Elapsed.TotalMilliseconds);
         Console.WriteLine($"SEARCH-PRUNING PASS baselineMs={oldMs:F0} optimizedMs={newMs:F0} savedCandidates={baseline.SimulatedCandidates-improved.SimulatedCandidates} savedEndTurns={baseline.SimulatedEndTurns-improved.SimulatedEndTurns} identicalPlanStateRng=true");

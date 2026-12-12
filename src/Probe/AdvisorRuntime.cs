@@ -22,5 +22,7 @@ namespace MonsterTrain2Poju.Probe
         internal bool TacticalSeed { get; set; }
         internal bool PauseWhenHidden { get; set; } = true;
         internal KeyCode ToggleKey { get; set; } = KeyCode.F8;
+        internal bool DebugSnapshots { get; set; } = true;
+        internal KeyCode DebugSnapshotKey { get; set; } = KeyCode.F9;
     }
 }

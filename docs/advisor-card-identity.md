@@ -28,6 +28,11 @@ and clears when the pointer leaves, advice becomes pending, or the panel hides.
 The outline is a separate overlay with raycasts disabled; it does not select or
 focus a native card, alter its native edge effects, or request capture/search.
 
+Windows 0.2.439 adds a persistent version of this outline for the next advised
+hand card, plus a live hand-position badge and floor/deployment guides once
+that card is selected. See
+[guidance highlight](advisor-guidance-highlight.md).
+
 ## Focused native acceptance
 
 Advisor and Probe Release builds pass. The actual production 0.2.22 DLL passes

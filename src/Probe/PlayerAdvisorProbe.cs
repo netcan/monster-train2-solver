@@ -139,6 +139,7 @@ namespace MonsterTrain2Poju.Probe
             SkillPresentationChecks = skillPresentationChecks,
             ColdSkillPresentationChecks = coldSkillPresentationChecks,
             Presentation = AdvisorPresentationProbe.Enabled ? AdvisorPresentationProbe.Evidence : null,
+            Guidance = AdvisorGuidanceProbe.Enabled ? AdvisorGuidanceProbe.Evidence : null,
             FloorBrowse = !BrowseEnabled ? null : new { Passed = FloorBrowsePassed, Switches = browseSwitches,
                 DuringSearch = browsingDuringSearch, WheelInput = true, CaptureFreeSwitches = captureFreeSwitches,
                 DeployedConduitPassed = conduitBrowsePassed, DeployedConduitSwitches = conduitSwitches,
@@ -191,6 +192,7 @@ namespace MonsterTrain2Poju.Probe
             log = BepInEx.Logging.Logger.CreateLogSource("PlayerAdvisorAcceptance");
             AdvisorCaptureProfileProbe.Install(assembly, log);
             if (AdvisorPresentationProbe.Enabled) AdvisorPresentationProbe.Install(type!, advisor!, log);
+            if (AdvisorGuidanceProbe.Enabled) AdvisorGuidanceProbe.Install(type!, advisor!, log);
             if (ObserveEndTurnConfirmation) InstallEndTurnConfirmationObserver();
             if (RollingAdviceScenario.OffRouteEnabled)
                 new Harmony("netcan.poju.off-route-acceptance").Patch(AccessTools.Method(type, "CompleteCardInput"),
@@ -1109,6 +1111,7 @@ namespace MonsterTrain2Poju.Probe
                 log!.LogInfo("PLAYER-ADVISOR-UI-PASS pause/resume hide/cancel/show refresh pointer-raycast drag/clamp generation=" + GetGeneration());
                 if (AdvisorPresentationProbe.Enabled) AdvisorPresentationProbe.ExpandAndScroll();
             }
+            if (AdvisorGuidanceProbe.Enabled) AdvisorGuidanceProbe.TryCheck();
             return true;
         }
 

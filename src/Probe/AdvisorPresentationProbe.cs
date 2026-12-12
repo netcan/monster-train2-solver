@@ -1,5 +1,7 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using HarmonyLib;
 using BepInEx.Logging;
@@ -19,11 +21,12 @@ namespace MonsterTrain2Poju.Probe
         private static ManualLogSource log = null!;
         private static bool expanded;
         private static int retainedInputs, pendingFrames, reusedPublications, scrolledPublications, resets, budgetChanges, collapsedTurnResets;
-        private static int cardIdentityChecks, cardHoverChecks, forecastScopeChecks;
+        private static int cardIdentityChecks, cardHoverChecks, forecastScopeChecks, debugSnapshotChecks;
         internal static object Evidence => new { RetainedInputs = retainedInputs, PendingFrames = pendingFrames,
             ReusedPublications = reusedPublications, ScrolledPublications = scrolledPublications, Resets = resets,
             BudgetChanges = budgetChanges, CollapsedTurnResets = collapsedTurnResets,
-            CardIdentityChecks = cardIdentityChecks, CardHoverChecks = cardHoverChecks, ForecastScopeChecks = forecastScopeChecks };
+            CardIdentityChecks = cardIdentityChecks, CardHoverChecks = cardHoverChecks, ForecastScopeChecks = forecastScopeChecks,
+            DebugSnapshotChecks = debugSnapshotChecks };
 
         private static T Field<T>(string name) => (T)AccessTools.Field(type, name).GetValue(overlay);
         private static void Require(bool condition, string message)
@@ -58,6 +61,7 @@ namespace MonsterTrain2Poju.Probe
             CheckSearchBudget();
             CheckForecastScope();
             CheckCardIdentity();
+            CheckDebugSnapshot();
         }
 
         private static void CheckForecastScope()
@@ -71,6 +75,9 @@ namespace MonsterTrain2Poju.Probe
             string victory = Header(RoomOutcome.BattleWon, 2, 22, 4);
             Require(victory.Contains("整场预计获胜") && victory.Contains("22 → 4") && victory.Contains("后续预计损失 18") &&
                 !victory.Contains("尚未确定"), "complete forecast hides current versus final Pyre health");
+            string zeroPyreWin = Header(RoomOutcome.BattleWon, 6, 32, 0);
+            Require(zeroPyreWin.Contains("终局存疑") && zeroPyreWin.Contains("32") && !zeroPyreWin.Contains("整场预计获胜"),
+                "zero-Pyre victory was presented as a valid win");
             Require(Header(RoomOutcome.PlayerDefeated, 1, 22, 0).Contains("整场预计战败") &&
                 Header(RoomOutcome.Stalemate, 1, 22, 22).Contains("预计僵持"), "terminal loss/stalemate scope changed");
             string ability = (string)AccessTools.Method(formatter, "Ability").Invoke(null,
@@ -80,8 +87,37 @@ namespace MonsterTrain2Poju.Probe
             Require((string)AccessTools.Method(formatter, "SearchScope").Invoke(null, new object[] { true, 3 }) == "整场搜索" &&
                 (string)AccessTools.Method(formatter, "SearchScope").Invoke(null, new object[] { false, 3 }) == "未来 3 回合",
                 "whole-battle search is labeled as a three-turn window");
-            forecastScopeChecks += 7;
+            forecastScopeChecks += 8;
             log.LogInfo("PLAYER-ADVISOR-FORECAST-SCOPE-PASS cases=" + forecastScopeChecks);
+        }
+
+        private static void CheckDebugSnapshot()
+        {
+            var before = new Snapshot();
+            int captures = (int)AccessTools.Property(type, "Captures").GetValue(overlay);
+            long searches = Field<BattleAdviceSession>("session").SearchCount;
+            int published = (int)AccessTools.Property(type, "Published").GetValue(overlay);
+            string baseDir = Environment.GetEnvironmentVariable("MT2_PROBE_DATA_DIR");
+            if (string.IsNullOrEmpty(baseDir)) baseDir = BepInEx.Paths.BepInExRootPath;
+            string directory = Path.Combine(baseDir, "PojuAdvisor", "debug");
+            var existing = Directory.Exists(directory)
+                ? new HashSet<string>(Directory.GetFiles(directory), StringComparer.Ordinal) : new HashSet<string>(StringComparer.Ordinal);
+            AccessTools.Method(type, "WriteDebugSnapshot").Invoke(overlay, new object[] { "acceptance" });
+            string? added = Directory.Exists(directory)
+                ? Directory.GetFiles(directory).FirstOrDefault(file => !existing.Contains(file)) : null;
+            Require(added != null, "debug snapshot was not written");
+            string json = File.ReadAllText(added!);
+            Require(json.Contains("\"Schema\"") && json.Contains("\"Root\"") && json.Contains("\"Plan\"") &&
+                json.Contains("\"CurrentPyreHp\"") && json.Contains("\"KnownCards\""), "debug snapshot lacks battle state");
+            long bytes = new FileInfo(added!).Length;
+            Require(bytes > 1024, "debug snapshot is suspiciously small");
+            Require(ReferenceEquals(Field<BattleAdvice?>("displayed"), before.Advice) &&
+                captures == (int)AccessTools.Property(type, "Captures").GetValue(overlay) &&
+                searches == Field<BattleAdviceSession>("session").SearchCount &&
+                published == (int)AccessTools.Property(type, "Published").GetValue(overlay),
+                "debug snapshot changed native state, captures, searches or publications");
+            debugSnapshotChecks++;
+            log.LogInfo("PLAYER-ADVISOR-DEBUG-SNAPSHOT-PASS bytes=" + bytes + " file=" + Path.GetFileName(added!));
         }
 
         private static void CheckCardIdentity()

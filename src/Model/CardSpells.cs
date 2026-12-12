@@ -947,7 +947,7 @@ namespace MonsterTrain2Poju.Model
                         selection.EffectIndex == index)?.CardInstanceIds;
                     observeCardChoice?.Invoke(index, effect, state.Context!);
                     CardChooseDiscardResult chosen = CardChooseDiscardModel.Apply(state.Context!, effect, sourceCardId,
-                        index, definitions, roomIndex, selectedIds?.Count == 1 ? selectedIds[0] : null);
+                        index, definitions, roomIndex, selectedIds?.Count == 1 ? selectedIds[0] : null, onTreasure: Treasure);
                     if (!chosen.Supported) return UnsupportedTrain(chosen.UnsupportedReason!);
                     state = WithContext(state, chosen.Context!);
                     piles = chosen.OtherPiles?.ToArray() ?? piles;

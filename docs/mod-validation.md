@@ -2226,3 +2226,99 @@ Backup/receipt:`BepInEx/PojuBackups/RandomCampaign-20261025-174603/installation.
 All67 protected save/config/other-mod hashes remain unchanged; F10,10000ms and
 two workers are retained. The real game was stopped; its next launch loads
 0.2.63. This supersedes0.2.61. No Mac package or full regression ran.
+
+## 建议牌常驻高亮 · 0.2.439 · 2026-12-12
+
+源码 `307ed7ed` 工作树（含本功能改动，未提交）。Advisor/Probe Release 构建通过；玩家
+DLL 含三个 guidance 运行时类型，且排除 dev-only `AdvisorGuidanceProbe`。聚焦原生验收
+（worker3/新版 2.3.1 沙箱；worker1/2 沙箱为旧构建，缺 `SetupForCardChoice`）通过：
+profile `.probe-runs/full-battle-units-spells-and-junk-20261212-193534-7e929c10`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、四项失败计数 0、
+`NativeSeconds=101.06`、Trace SHA256
+`0c65f7b57273a81afa2e6981cf33f2bae60ca4e719e0addaf76dfbb1fbf39d47`；
+`PLAYER-ADVISOR-GUIDANCE-PASS persistent=1 placement=1 deselect=1 raycasts=1 dim=1
+projection=1 purity=1`，既有 presentation/UI/browse 检查保持通过。详见
+[advisor-guidance-highlight.md](advisor-guidance-highlight.md)。
+
+已安装到 `F:/SteamLibrary/.../BepInEx/plugins/PojuAdvisor`（2026-12-12 19:38:25，
+游戏停止时）；备份/凭据 `BepInEx/PojuBackups/GuidanceHighlight-20261212-193825/
+installation.json`，配置哈希未变。工作树未提交，未生成/校验 macOS 发布包，未跑完整回归。
+
+## 实时调试快照与 0 血终局修正 · 0.2.440 · 2026-12-12
+
+源码 `307ed7ed` 工作树。Advisor/Probe Release 构建通过。聚焦原生验收（worker3）：
+profile `.probe-runs/full-battle-units-spells-and-junk-20261212-200958-3e10f45e`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、四项失败计数 0、
+`NativeSeconds=110.29`、Trace SHA256
+`2161f0bed0a2e49fcb8faa1127d7546b36ade346d497e3b2ea0118950e7258c4`。
+新增 `PLAYER-ADVISOR-FORECAST-SCOPE-PASS cases=8`（0 血终局显示检查）、
+`PLAYER-ADVISOR-DEBUG-SNAPSHOT-PASS bytes=2919400`（只读快照，计数不变），
+既有 guidance/presentation/UI/browse 检查保持通过。
+
+0 血终局：`RoomCombat.Finish` 在薪火死亡且未复活时将 `BattleWon` 改为
+`PlayerDefeated`；显示端对 `BattleWon` + 终局薪火 ≤0 输出“终局存疑”。这是按原生
+`HandleTowerHPChanged` 停止顺序的保守修正；同一结算首领死亡 + 薪火归零的专项原生
+对拍仍待补齐，实时快照用于后续采样。详见
+[advisor-live-debug.md](advisor-live-debug.md)。
+
+安装：2026-12-12 20:15:37 游戏正常退出后自动替换完成（游戏停止时），三个安装 DLL
+与验收构建逐字节一致：Advisor `f454d787...41092`、Model `6cb84d18...77b71`、
+FixtureArchive `014dd797...670c7`。备份/回执
+`BepInEx/PojuBackups/DebugSnapshot-20261212-201207/installation.json`。下次启动加载
+0.2.440；配置哈希在替换前未变。未跑 Mac 构建、完整回归，未提交 Git。
+
+## OfferingToken 弃 Treasure 间接施法 · 0.2.441 · 2026-12-12
+
+源码 `307ed7ed` 工作树。`CardChooseDiscardModel.Apply` 新增 `onTreasure` 并透传到
+`HandRemovalModel.Apply`；`CardSpells` 的 `ChooseDiscard` 传入 `Treasure` 回调。
+`IndirectSpellModel` 将遗物保护收窄为开局/设置/出生/静态 effect 白名单，
+`DamageOnExhaust` 仅在被弃 Treasure 无 Exhaust/Consume 特性时放行；未知回调、
+OnCast/OnUnplayed 及白名单外遗物仍拒绝。详见
+[treasure-indirect-casts.md](treasure-indirect-casts.md)。
+
+实机快照模型重放：接线前拒绝；接线后因额外遗物回调拒绝；收窄白名单后同一动作在
+原遗物状态下 Supported；清空遗物对照也 Supported。聚焦原生验收（worker3）：
+profile `.probe-runs/full-battle-units-spells-and-junk-20261212-202936-721919cc`，
+`ExitCode=0`、`NativeWon=true`、四项失败计数 0、`NativeSeconds=110.38`、Trace
+SHA256 `54c68b98ee224e72d7aafb5a6c362d8fb02ed01fde6c744ab586b551444311d3`；
+forecast/debug snapshot/guidance 及既有检查保持通过。
+
+**限制**：尚未为“高 Covenant 遗物下 OfferingToken 弃 Treasure 的完整列车间接施法”
+构造专项原生对拍；当前结论来自实机快照重放与遗物 effect 审计。下一步按 F9 采样该
+动作前后原生态，若差异则收紧白名单。
+
+安装：2026-12-12 20:33:41 游戏正常退出后自动替换完成（游戏停止时），三个安装 DLL
+与验收构建逐字节一致（Advisor `918cc1c6...59d`、Model `d46612b6...4b`、
+FixtureArchive `014dd797...0c7`）；游戏随后重新启动并加载 0.2.441。备份/回执
+`BepInEx/PojuBackups/TreasureIndirect-20261212-203143/installation.json`，配置
+哈希未变。未跑 Mac 构建、完整回归，未提交 Git。
+
+## 开局三层覆盖与重复种子去重 · 0.2.442 · 2026-12-12
+
+`BattlePlanner.PlanCore` 在 `UseTacticalSeed == true` 且未触发 `BossTargetAlternate`
+分叉时跳过同一首选楼层的重复 `strength` 遍历（消除 `CachedPolicies` 空耗节点），并
+新增 `secondaryDeploymentRooms` 在共享预算内补跑未覆盖的可部署开局楼层；
+`ParallelBattlePlanner.Plan` 过滤 `Enabled && !IsPyre && !SummonBlocked` 备用层，在
+开局部署时让 2 线程（Worker 1 补跑）和 1 线程均覆盖全部三层。详见
+[opening-floor-search.md](opening-floor-search.md)。
+
+实机 0.2.441 F9 快照（`Level2BattleJunker`，Distance 1，Turn 0，薪火 32）在
+`MaxNodes=256`、`SearchWorkers ∈ {2, 1}` × `PreferredFloor ∈ {3, 2, 1}` 全部 6 组
+配置下均找到第 2 层部署 6 回合胜局（`BattleWon`，薪火 `32 → 26`，32 步，
+`CachedPolicies=0`，独立重放一致）。规划器相关模型检查（含 `SearchPruningChecks`、
+`ParallelOpeningPortfolioChecks`、`ParallelPlannerChecks`、`EarlyStopChecks`、
+`DeploymentAdviceBudgetChecks`、`Check-BattlePlanner`、`Check-BattleAdvisor` 等）通过。
+
+聚焦原生验收（worker3）：profile
+`.probe-runs/full-battle-units-spells-and-junk-20261212-211136-d22ca20f`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+四项失败计数 0、`NativeSeconds=97.12`、Trace SHA256
+`0d391f87f384ce502b1e0da09d7a7aee93eb994a62bfca18c983694aeb7e3c09`；
+`PLAYER-ADVISOR-PASS version=0.2.442.0 publications=30`，forecast/debug snapshot/
+guidance/presentation/browse/history 检查全部通过，日志 `cachedPolicies=0`。
+
+安装：2026-12-12 21:19:26（游戏停止时）完成备份与替换，三个安装 DLL 与验收构建逐字节
+一致（Advisor `45cbdec4...889`、Model `fa18208a...25c`、FixtureArchive
+`014dd797...0c7`），备份/回执
+`BepInEx/PojuBackups/OpeningFloorSearch-20261212-211926/installation.json`，配置
+哈希未变。未跑 Mac 构建与全量回归。

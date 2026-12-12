@@ -154,7 +154,8 @@ namespace MonsterTrain2Poju.Model
         internal static BattlePlanResult PlanCore(BattleTurnState source, Func<BattleTurnState, string> stateKey,
             BattlePlannerOptions? options, Func<BattleTurnState, RoomOutcome, double>? evaluate,
             CancellationToken cancellationToken, bool optimizeTransitions, BattleEarlyStop? earlyStop = null,
-            bool cacheTrainValidation = true, Func<bool>? timeLimitReached = null, bool tryBossTargetAlternate = false)
+            bool cacheTrainValidation = true, Func<bool>? timeLimitReached = null, bool tryBossTargetAlternate = false,
+            IReadOnlyList<int>? secondaryDeploymentRooms = null)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (stateKey == null) throw new ArgumentNullException(nameof(stateKey));
@@ -260,6 +261,7 @@ namespace MonsterTrain2Poju.Model
             // With only one available expansion/step, a card cannot reach a
             // publishable turn boundary. Preserve the bounded EndTurn fallback.
             if (options.SearchToBattleEnd && (options.MaxSteps == 1 || options.MaxNodes == 1)) Rollout(root);
+            bool usedBossTargetAlternate = false;
             if (options.UseTacticalSeed)
             {
                 Node tactical = root;
@@ -273,7 +275,10 @@ namespace MonsterTrain2Poju.Model
                             options.PreferredDeploymentRoom, StopTransitions);
                         foreach (UnsupportedActionAttempt attempt in omitted) Unsupported(attempt);
                         if (tryBossTargetAlternate && ReferenceEquals(tactical, root) && chosen != null && !Stop())
-                            chosen = BossTargetAlternate(chosen) ?? chosen;
+                        {
+                            SupportedActionCandidate? alternate = BossTargetAlternate(chosen);
+                            if (alternate != null) { chosen = alternate; usedBossTargetAlternate = true; }
+                        }
                     }
                     else actionLimit = true;
                     if (chosen != null)
@@ -336,6 +341,10 @@ namespace MonsterTrain2Poju.Model
             // ability ownership matter even with a short planning horizon;
             // the optional seed above still adds the long-horizon rollout.
             // Every candidate shares the same legality, evaluator and budget.
+            // When UseTacticalSeed already walked the same preferred floor without
+            // diverging on a boss-target override, avoid burning shared nodes
+            // re-walking identical cached choices on that same floor.
+            bool runStrengthSeed = !options.UseTacticalSeed || usedBossTargetAlternate;
             Node strength = root;
             bool adaptDeployment = !options.UseTacticalSeed && options.AllowShorterHorizon && options.PreferredDeploymentRoom == 2;
             // The interactive default can improve its opening preference.
@@ -344,7 +353,7 @@ namespace MonsterTrain2Poju.Model
                 ? source.Spawn.Train.Rooms.FirstOrDefault(room => room.Units.Any(unit =>
                     unit.Team == CombatTeam.Player && unit.Health > 0 && unit.Modifiers?.IsChampion == true))?.RoomIndex ?? options.PreferredDeploymentRoom
                 : options.PreferredDeploymentRoom;
-            while (!Stop() && strength.Turns < maxTurns && !Terminal(strength) && CanExpand(strength))
+            while (runStrengthSeed && !Stop() && strength.Turns < maxTurns && !Terminal(strength) && CanExpand(strength))
             {
                 nodes++;
                 SupportedActionCandidate? chosen = null;
@@ -448,6 +457,40 @@ namespace MonsterTrain2Poju.Model
             if (options.AllowShorterHorizon && best == null && completedPrefix == null &&
                 strength.Turns == 0 && strength.Actions > 0 && timedOut)
                 Rollout(strength, 1, finishFirstTurn: true);
+
+            // Cover remaining deployable opening floors (e.g. the middle floor
+            // when a two-worker portfolio already assigned top and bottom) using
+            // the same legal policy, evaluator, early-stop and node/time budgets.
+            if (secondaryDeploymentRooms != null)
+            {
+                foreach (int room in secondaryDeploymentRooms)
+                {
+                    if (room == options.PreferredDeploymentRoom || room == strengthRoom) continue;
+                    Node alternate = root;
+                    while (!Stop() && alternate.Turns < maxTurns && !Terminal(alternate) && CanExpand(alternate))
+                    {
+                        nodes++;
+                        SupportedActionCandidate? chosen = null;
+                        if (alternate.Actions < options.MaxActionsPerTurn)
+                        {
+                            chosen = workspace.Choose(alternate.State, out IReadOnlyList<UnsupportedActionAttempt> omitted,
+                                room, StopTransitions);
+                            foreach (UnsupportedActionAttempt attempt in omitted) Unsupported(attempt);
+                        }
+                        else actionLimit = true;
+                        if (chosen != null)
+                            alternate = Child(alternate, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false));
+                        else
+                        {
+                            if (cancellationToken.IsCancellationRequested || earlyStop?.Reached == true) break;
+                            BattleEndTurnCandidate? ended = BestEndTurn(alternate.State);
+                            if (ended == null) break;
+                            alternate = Child(alternate, ended.Result.State!, ended.Result.Outcome, ended.Step);
+                        }
+                        Consider(alternate);
+                    }
+                }
+            }
 
             Rollout(root);
 

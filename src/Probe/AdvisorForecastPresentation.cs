@@ -18,6 +18,9 @@ namespace MonsterTrain2Poju.Probe
         internal static string Describe(RoomOutcome outcome, int turns, int currentHp, int forecastHp)
         {
             int loss = Math.Max(0, currentHp - forecastHp);
+            if (outcome == RoomOutcome.BattleWon && forecastHp <= 0)
+                return "终局存疑 · 薪火 " + currentHp + " → " + forecastHp +
+                    " 血\n该终局薪火已耗尽，未按胜利处理";
             if (!IsTerminal(outcome))
                 return "部分方案 · 仅预测 " + turns + " 回合\n窗口末预计薪火 " + forecastHp +
                     " 血 · 窗口内预计损失 " + loss + "\n整场战损尚未确定";

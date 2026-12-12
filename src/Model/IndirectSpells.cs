@@ -10,6 +10,29 @@ namespace MonsterTrain2Poju.Model
         public static bool IsTreasure(CardInstanceState? card) => card?.MaskDescriptor != null &&
             CardBranchMaskModel.Resolve(card).Traits.Contains(TreasureTrait, StringComparer.Ordinal);
 
+        private static readonly HashSet<string> SafeIndirectTreasureEffects = new(StringComparer.Ordinal)
+        {
+            // Start-of-combat, run setup, spawn and static stat effects are materialized
+            // in the captured state and do not run again during the discard cast.
+            "RelicEffectSpawnUnitStartOfCombat", "RelicEffectPurgeStarterDeck", "RelicEffectAddCardSetStartOfRun",
+            "RelicEffectEnableSpecialCharacters", "RelicEffectModifyCharacterMaxHealth", "RelicEffectModifyCharacterAttackDamage",
+            "RelicEffectModifyMerchantRerollCosts", "RelicEffectModifyMerchantPurgeCosts", "RelicEffectAddTrigger",
+            "RelicEffectAddStatusEffectOnSpawn", "RelicEffectAddCardsStartOfRun", "RelicEffectAddBonusCardToCardDrafts",
+            "RelicEffectNoRespiteWaves", "RelicEffectDamagePyreStartOfRun", "RelicEffectAddTempUpgrade",
+            // Only fires on exhaust; IsSafeIndirectTreasureRelic additionally requires
+            // the cast card to have no exhaust/consume trait.
+            "RelicEffectDamageOnExhaust"
+        };
+
+        private static bool IsSafeIndirectTreasureRelic(CombatRelicState relic, CardUpgradeMaskCard card)
+        {
+            if (relic.EffectTypes.Any(effect => !SafeIndirectTreasureEffects.Contains(effect))) return false;
+            if (relic.EffectTypes.Contains("RelicEffectDamageOnExhaust", StringComparer.Ordinal) &&
+                card.Traits.Any(trait => trait.Contains("Exhaust", StringComparison.Ordinal) ||
+                    trait.Contains("Consume", StringComparison.Ordinal))) return false;
+            return true;
+        }
+
         internal static TrainCombatState ApplyPlayedTraits(TrainCombatState source, int cardId)
         {
             CardInstanceState? card = source.Context?.FindCard(cardId);
@@ -33,9 +56,15 @@ namespace MonsterTrain2Poju.Model
             bool juiceEcho = juiceRule != null && EchoJuiceSpikeModel.KnownOnCast(juiceRule.OnCastEffects);
             bool justCauseEcho = echo && EchoJustCauseModel.Known(card, raw.Effects) && EchoJuiceSpikeModel.KnownRelics(context);
             bool remnantPactEcho = echo && EchoRemnantPactModel.Known(card, raw.Effects) && EchoJuiceSpikeModel.KnownRelics(context);
+            CardUpgradeMaskCard mask = CardBranchMaskModel.Resolve(card);
+            // Start/static/spawn relic effects cannot fire during a discard-triggered
+            // treasure cast. DamageOnExhaust remains guarded when the cast card can
+            // exhaust or consume. Unknown callbacks remain native-calibration-only.
+            bool unsafeRelic = context.Relics?.Any(relic => RelicModel.HasCombatEffects(relic) &&
+                !(echo && RoomEchoModel.PassiveSilverIncreasedEmber(relic)) &&
+                !IsSafeIndirectTreasureRelic(relic, mask)) == true;
             if (!juiceEcho && raw.OnCastEffects.Count > 0 || raw.OnUnplayedNegativeEffects.Count > 0 || !waxenEcho && !juiceEcho && !justCauseEcho && !remnantPactEcho &&
-                (context.Relics?.Any(relic => RelicModel.HasCombatEffects(relic) &&
-                    !(echo && RoomEchoModel.PassiveSilverIncreasedEmber(relic))) == true || CardBranchMaskModel.Resolve(card).Traits.Any(trait =>
+                (unsafeRelic || mask.Traits.Any(trait =>
                     trait is not (TreasureTrait or "CardTraitStrongerMagicPower" or "CardTraitFreeze"))))
                 return Unsupported("Indirect Treasure casting with additional relic or card callbacks requires native calibration.");
             CardPlayRule rule = juiceRule ?? CardModifierModel.Resolve(raw, card);

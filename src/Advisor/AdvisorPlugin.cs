@@ -45,7 +45,11 @@ namespace MonsterTrain2Poju.Advisor
                         new ConfigDescription("优先部署层（1 为底层）。", new AcceptableValueRange<int>(1, 3))).Value - 1,
                     TacticalSeed = Config.Bind("Search", "TacticalSeed", false, "启用额外战术候选，可能增加计算时间。").Value,
                     PauseWhenHidden = Config.Bind("General", "PauseWhenHidden", true, "隐藏面板时暂停计算，重新显示后按最新局面计算。").Value,
-                    ToggleKey = Config.Bind("General", "ToggleKey", KeyCode.F8, "面板显示/隐藏按键；Mac 键盘可能需要 Fn+F8。").Value
+                    ToggleKey = Config.Bind("General", "ToggleKey", KeyCode.F8, "面板显示/隐藏按键；Mac 键盘可能需要 Fn+F8。").Value,
+                    DebugSnapshots = Config.Bind("Debug", "Snapshots", true,
+                        "按 F9 或出现终局异常时，将当前战局/方案/遗物/未支持操作写成只读 JSON 调试快照；不修改存档或游戏状态。").Value,
+                    DebugSnapshotKey = Config.Bind("Debug", "SnapshotKey", KeyCode.F9,
+                        "手动导出调试快照的按键；与游戏按键冲突时可修改。").Value
                 };
                 AdvisorRuntime.PlayerSession = true;
                 harmony = new Harmony(PluginId);

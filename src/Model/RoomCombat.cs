@@ -7204,6 +7204,15 @@ namespace MonsterTrain2Poju.Model
 
             private RoomCombatResult Finish(RoomOutcome outcome, int retainedDuringCallback = 0)
             {
+                // Native CombatManager.HandleTowerHPChanged stops combat as a
+                // defeat as soon as the Pyre reaches zero. A resurrection relic
+                // must have restored it for a victory to remain valid, even if a
+                // terminal boss died in the same resolution.
+                if (outcome == RoomOutcome.BattleWon && units.Any(unit => unit.Source.IsPyre && !unit.Alive))
+                {
+                    outcome = RoomOutcome.PlayerDefeated;
+                    battleWon = false;
+                }
                 if (context != null) context = ConduitModel.Destroyed(context, units.Select(unit => unit.Freeze()));
                 // Native attack snapshots query tracked Gold for each attached Goldtooth.
                 // After ClearCards this getter replaces the owned-card cache with the deck.
