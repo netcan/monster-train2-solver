@@ -2388,3 +2388,37 @@ Arkion 契约 3 与 10、Athane 召唤、Devote Treasure、OriginalOpeningForsak
 `65a7c007...17`），备份/回执
 `BepInEx/PojuBackups/HighCovenantBossAndTreasure-20261213-001027/installation.json`，
 配置哈希未变（`85ab790c...a0`）。未跑 Mac 构建与全量千归档回归。
+
+## 动态节点预算、开局阵型多样性与站位前端高亮优化 · 0.2.445 · 2026-12-13
+
+`BattleAdvisorOverlay.SearchMaxNodes` 按用户配置时长动态缩放节点上限（3s=256、
+10s=853、30s=2048）；`BattleTacticalPolicy` / `BattleHeuristicPolicy` /
+`BattlePlanner` / `ParallelBattlePlanner` 计入 `Titanite`、`Armor`、`Titanskin`、
+`Reanimate`、`Multistrike`，将墓碑 `OnDeath` 单位优先放前排，支持带抽弃/后续效果的
+敌方房间法术，并在主力强于勇者且容量冲突时补充非勇者优先开局种子；
+`AdvisorPlacementHighlight` 改用暖金插入光柱 + 下拉箭头 `▼` + 邻居/槽位条标签
+（`● ● [★] ●`），悬停对准建议槽位时切亮绿 `✓ 已对准`，侧边面板同步显示实景站位提示。
+详见 [dynamic-budget-and-slot-guidance.md](dynamic-budget-and-slot-guidance.md)。
+
+实机契约 10 肉团快照（`snapshot-20261212-134312-516-manual-g67.json`）在 3s(256n)
+即搜出完整胜局 `41->28`，10s(853n) 与 30s(2048n) 提升至 `41->40`；2 环契约 10
+快照（`g1`）在 10s(853n) 升级为无伤 `32->32`（全部通过独立状态/RNG 重放）。10 场基准
+`wins=7/10`、`totalWinPyre=234`（`OpeningPortfolio` `37->53`）；`Check-BattlePlanner`、
+`Check-BattleAdvisor`、`Check-DefaultAdvice`（Targets/Keys/FragileStrategy/FragileNative）
+及多项预算/策略回归均通过。
+
+聚焦原生验收（worker3）：profile
+`.probe-runs/full-battle-units-spells-and-junk-20261213-011731-3f6550a4`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+四项失败计数 0、`NativeSeconds=86.22`、Trace SHA256
+`dd57eebbedd62610fa55f07a99dd3fd5f3e4462861f021b1bb9da5b4e36003e4`；
+`PLAYER-ADVISOR-PASS version=0.2.445.0 publications=30`、
+`PLAYER-ADVISOR-BUDGET-PASS changes=4 newSearches=0 persisted=true`、
+`PLAYER-ADVISOR-GUIDANCE-SLOT room=2 position=0 targetUnit=0 slotShown=True slotLabel=第 1 位（空层）`、
+`PLAYER-ADVISOR-GUIDANCE-PASS` 全部通过。
+
+安装：2026-12-13 01:19:37（游戏停止时）完成备份与替换，三个安装 DLL 与验收构建逐字节
+一致（Advisor `38016bae...e7`、Model `29b5bdce...21`、FixtureArchive
+`cedd5f2d...9b`），备份/回执
+`BepInEx/PojuBackups/DynamicBudgetAndSlotGuide-20261213-011937/installation.json`。
+未跑 Mac 构建与全量千归档回归。

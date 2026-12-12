@@ -191,7 +191,9 @@ namespace MonsterTrain2Poju.Model
             // so subtype filters, front targeting and immunities still matter.
             // Mixed/targeted effects keep their existing ranking and all legal
             // casts remain available to the full search.
-            if (rule.Effects.Count != 1 || rule.OnCastEffects.Count != 0) return null;
+            if (rule.Effects.Count == 0 || rule.OnCastEffects.Count != 0) return null;
+            if (rule.Effects.Count > 1 && rule.Effects.Skip(1).Any(extra =>
+                extra.Type is not ("RandomDiscard" or "ChooseDiscard" or "Draw" or "DrawType"))) return null;
             CardActionEffect effect = rule.Effects[0];
             if (effect.Type != "AddStatus" || effect.Target is not ("Room" or "FrontInRoom") ||
                 !effect.AllowEnemy || effect.AllowPlayer || effect.Statuses.Count == 0 ||
@@ -244,7 +246,10 @@ namespace MonsterTrain2Poju.Model
             // rank the actual selected front instead of treating that as useful.
             // This only orders legal candidates; the model still executes and
             // verifies the chosen successor, including all damage callbacks.
-            if (rule.Effects.Count != 1 || rule.OnCastEffects.Count != 0) return null;
+            if (rule.Effects.Count == 0 || rule.OnCastEffects.Count != 0) return null;
+            if (rule.Effects.Count > 1 && rule.Effects.Skip(1).Any(extra =>
+                extra.Target != "LastTargetedCharacters" &&
+                extra.Type is not ("RandomDiscard" or "ChooseDiscard" or "Draw" or "DrawType"))) return null;
             CardActionEffect effect = rule.Effects[0];
             if (effect.Type != "Damage" || effect.Target is not ("Room" or "FrontInRoom") ||
                 !effect.AllowEnemy || effect.Value <= 0)

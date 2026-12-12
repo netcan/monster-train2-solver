@@ -263,6 +263,13 @@ namespace MonsterTrain2Poju.Probe
                 ReferenceEquals(Field<BattleAdvice?>("displayed"), before.Advice),
                 "configuration duration was not applied live or restarted search");
             budgetChanges++;
+            // Verify the dynamic node cap keeps 3s at 256 while scaling up for
+            // longer user-configured search budgets (10s / 30s).
+            var searchMaxNodes = AccessTools.Method(type, "SearchMaxNodes");
+            Require((int)searchMaxNodes.Invoke(null, new object[] { 3000 }) == 256 &&
+                (int)searchMaxNodes.Invoke(null, new object[] { 10000 }) > 256 &&
+                (int)searchMaxNodes.Invoke(null, new object[] { 30000 }) == 2048,
+                "dynamic node cap did not preserve 3s=256 or scale with longer search budgets");
             save(original);
             AccessTools.Method(type, "SetSearchTimeLimit").Invoke(overlay, new object[] { original });
             log.LogInfo("PLAYER-ADVISOR-BUDGET-PASS changes=" + budgetChanges + " newSearches=0 persisted=true");

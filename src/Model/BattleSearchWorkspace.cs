@@ -55,7 +55,7 @@ namespace MonsterTrain2Poju.Model
             internal readonly Dictionary<(int, int, CombatTeam?, string), BattleActionResult> IllegalInputs = new Dictionary<(int, int, CombatTeam?, string), BattleActionResult>();
             internal readonly Dictionary<(int Card, int Room), BattleActionResult> UnaffordableCards = new Dictionary<(int, int), BattleActionResult>();
             internal readonly Dictionary<(int?, bool), BattleActionEnumeration> Enumerations = new Dictionary<(int?, bool), BattleActionEnumeration>();
-            internal readonly Dictionary<int, (SupportedActionCandidate? Candidate, IReadOnlyList<UnsupportedActionAttempt> Omitted)> Tactical = new Dictionary<int, (SupportedActionCandidate?, IReadOnlyList<UnsupportedActionAttempt>)>();
+            internal readonly Dictionary<(int Room, bool PrioritizeChampion), (SupportedActionCandidate? Candidate, IReadOnlyList<UnsupportedActionAttempt> Omitted)> Tactical = new Dictionary<(int, bool), (SupportedActionCandidate?, IReadOnlyList<UnsupportedActionAttempt>)>();
             internal BattleActionEnumeration? Abilities;
             internal BattleTurnResult? End;
             internal readonly Dictionary<string, BattleTurnResult> DialogEnds = new Dictionary<string, BattleTurnResult>(StringComparer.Ordinal);
@@ -173,14 +173,15 @@ namespace MonsterTrain2Poju.Model
             return result;
         }
         internal SupportedActionCandidate? Choose(BattleTurnState source, out IReadOnlyList<UnsupportedActionAttempt> omitted,
-            int room, Func<bool>? shouldStop = null)
+            int room, Func<bool>? shouldStop = null, bool prioritizeChampion = true)
         {
-            if (enabled && For(source).Tactical.TryGetValue(room, out var existing))
+            var key = (room, prioritizeChampion);
+            if (enabled && For(source).Tactical.TryGetValue(key, out var existing))
             { policies++; omitted = existing.Omitted; return existing.Candidate; }
             bool interrupted = false;
             var result = BattleTacticalPolicy.Choose(source, out omitted, room, this,
-                shouldStop == null ? null : () => interrupted |= shouldStop());
-            if (enabled && !interrupted) For(source).Tactical[room] = (result, omitted);
+                shouldStop == null ? null : () => interrupted |= shouldStop(), prioritizeChampion);
+            if (enabled && !interrupted) For(source).Tactical[key] = (result, omitted);
             return result;
         }
         internal SupportedActionCandidate? ChoosePolicy(BattleTurnState source, out IReadOnlyList<UnsupportedActionAttempt> omitted,

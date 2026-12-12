@@ -30,6 +30,7 @@ namespace MonsterTrain2Poju.Model
             bool openingDeployment = options.SearchToBattleEnd && options.AllowShorterHorizon && source.Spawn.Turn == 0 &&
                 !source.Spawn.Train.Rooms.SelectMany(room => room.Units)
                     .Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && unit.Health > 0);
+            bool tryNonChampionOpening = openingDeployment && BattleTacticalPolicy.HasStrongerNonChampionFormation(source);
             // Give each opening worker a fixed floor. The adaptive ordinary
             // seed can otherwise duplicate the tactical worker's top floor,
             // or both can abandon it after the same short lower-floor forecast.
@@ -69,9 +70,14 @@ namespace MonsterTrain2Poju.Model
                         int[]? secondaryRooms = openingDeployment
                             ? (count == 1 ? deployableAlternates : index == 1 && deployableAlternates.Length > 1 ? deployableAlternates.Skip(1).ToArray() : null)
                             : null;
+                        int[]? nonChampionRooms = !tryNonChampionOpening ? null : count == 1
+                            ? deployableAlternates.Skip(1).Append(options.PreferredDeploymentRoom).Concat(deployableAlternates.Take(1)).ToArray()
+                            : index == 0
+                                ? deployableAlternates.Skip(1).Append(options.PreferredDeploymentRoom).ToArray()
+                                : deployableAlternates.Take(1).ToArray();
                         results[index] = BattlePlanner.PlanCore(source, keys.Key, branchOptions, null, cancellationToken, true, earlyStop,
                             tryBossTargetAlternate: tryBossTargetAlternate, secondaryDeploymentRooms: secondaryRooms,
-                            includeSharedBaselines: index == 0);
+                            includeSharedBaselines: index == 0, nonChampionDeploymentRooms: nonChampionRooms);
                     }
                 }
                 catch (Exception error) { errors[index] = error; }

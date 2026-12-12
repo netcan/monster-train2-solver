@@ -15,7 +15,7 @@ namespace MonsterTrain2Poju.Model
 
         internal static SupportedActionCandidate? Choose(BattleTurnState source,
             out IReadOnlyList<UnsupportedActionAttempt> unsupported, int preferredDeploymentRoom, BattleSearchWorkspace? workspace,
-            Func<bool>? shouldStop = null)
+            Func<bool>? shouldStop = null, bool prioritizeChampion = true)
         {
             var omitted = new List<UnsupportedActionAttempt>(); unsupported = omitted;
             CombatContext? context = source.Spawn.Train.Context;
@@ -37,7 +37,7 @@ namespace MonsterTrain2Poju.Model
                 return (token, rule, positiveXBonus);
             }).Where(item => item.rule != null && !TowerDebuff(item.rule) &&
                 !(item.rule.CostType == "ConsumeRemainingEnergy" && source.Energy == 0 && !item.positiveXBonus))
-                .OrderByDescending(item => Priority(item.rule!));
+                .OrderByDescending(item => Priority(item.rule!, prioritizeChampion));
             foreach (var choice in choices)
             {
                 if (StopRequested()) return ChooseAbility(cachedAbilities);
@@ -247,9 +247,12 @@ namespace MonsterTrain2Poju.Model
                 RoomCombatState room = source.Spawn.Train.Rooms.Single(item => item.RoomIndex == action.RoomIndex);
                 if (rule.CardType == "Monster" && rule.SpawnUnit != null)
                 {
-                    bool tank = rule.SpawnUnit.Health > room.Units.Where(unit => unit.Team == CombatTeam.Player)
-                        .Select(unit => unit.Health).DefaultIfEmpty(0).Max();
-                    return -100 * Math.Abs(action.RoomIndex - preferredDeploymentRoom) + (tank ? -action.PlayerPosition : action.PlayerPosition);
+                    bool tank = EffectiveDurability(rule.SpawnUnit) > room.Units.Where(unit => unit.Team == CombatTeam.Player)
+                        .Select(EffectiveDurability).DefaultIfEmpty(0d).Max();
+                    bool sacrificeFront = rule.SpawnUnit.Triggers.Any(trigger => trigger.Kind == "OnDeath") &&
+                        (rule.SpawnUnit.Subtypes.Contains("SubtypesData_Tomb") || (rule.SpawnUnit.Attack <= 0 && rule.SpawnUnit.Health <= 5)) &&
+                        room.Units.Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && unit.Health > 0);
+                    return -100 * Math.Abs(action.RoomIndex - preferredDeploymentRoom) + (tank || sacrificeFront ? -action.PlayerPosition : action.PlayerPosition);
                 }
                 CombatUnit? target = room.Units.FirstOrDefault(unit => unit.Id == action.TargetUnitId);
                 if (target == null) return BattleHeuristicPolicy.RoomPreCombatDamageValue(source, action, rule) ?? BattleHeuristicPolicy.RoomDamageValue(source, action, rule) ??
@@ -279,14 +282,14 @@ namespace MonsterTrain2Poju.Model
                     int replaced = Math.Max(0, equipped.Count - (target.Modifiers?.EquipmentLimit ?? 1) + 1);
                     foreach (int cardId in equipped.Take(replaced)) value -= EquipmentValue(room, target, cardId);
                     return value - Math.Abs(action.RoomIndex - preferredDeploymentRoom) * 2 +
-                        (target.Modifiers?.IsChampion == true ? 3 : 0);
+                        (prioritizeChampion && target.Modifiers?.IsChampion == true ? 3 : 0);
                 }
                 if (effects.Any(effect => effect.Type == "FloorRearrange" && effect.Target == "DropTargetCharacter" && effect.Value == 0))
-                    return target.Health + Math.Max(0, target.Status("armor")?.Stacks ?? 0) +
+                    return EffectiveDurability(target) +
                         target.Triggers.Count(trigger => trigger.Kind == "OnHit") * 50;
                 if (BattleHeuristicPolicy.CorruptionUpgradeTargetValue(source, action, rule, target) is double upgrade) return upgrade;
                 return target.Team == CombatTeam.Player && !target.IsPyre
-                    ? target.Attack + (target.Modifiers?.IsChampion == true ? 10000 : 0) : UnwantedTargetRank;
+                    ? EffectiveAttack(target) + (prioritizeChampion && target.Modifiers?.IsChampion == true ? 10000 : 0) : UnwantedTargetRank;
             }
 
             double EquipmentValue(RoomCombatState room, CombatUnit unit, int cardId)
@@ -357,10 +360,51 @@ namespace MonsterTrain2Poju.Model
         }
         private static bool TowerDebuff(CardPlayRule rule) => rule.Effects.Any(effect => effect.Target == "Tower" &&
             effect.Statuses.Any(status => status.DisplayCategory == "Negative"));
-        private static double Priority(CardPlayRule rule)
+        internal static double EffectiveDurability(CombatUnit unit)
+        {
+            double health = Math.Max(0d, unit.Health);
+            double armor = Math.Max(0, unit.Status("armor")?.Stacks ?? 0);
+            double titanskin = Math.Max(0, unit.Status("titanskin")?.Stacks ?? 0);
+            double reanimate = Math.Max(0, unit.Status("undying")?.Stacks ?? 0);
+            bool titanite = (unit.Status("titanite")?.Stacks ?? 0) > 0;
+            return (health + armor + titanskin * 5d) * (titanite ? 2d : 1d) + reanimate * 10d;
+        }
+        internal static double EffectiveAttack(CombatUnit unit) => Math.Max(0d, unit.Attack) * unit.Attacks;
+        internal static double EffectiveCombatPower(CombatUnit unit) => EffectiveAttack(unit) * 2d + EffectiveDurability(unit);
+        internal static bool HasStrongerNonChampionFormation(BattleTurnState source)
+        {
+            CombatContext? context = source.Spawn.Train.Context;
+            if (context == null || source.PlayRules == null) return false;
+            var monsters = new List<CombatUnit>();
+            foreach (CardToken token in context.Cards.Hand)
+            {
+                CardPlayRule? rule = source.PlayRules.Cards.FirstOrDefault(item => item.DataId == token.DataId);
+                CardInstanceState? instance = context.FindCard(token.InstanceId);
+                if (rule != null && instance != null) rule = CardModifierModel.Resolve(rule, instance);
+                if (rule is { CardType: "Monster", SpawnUnit: not null } &&
+                    (rule.Cost <= source.Energy || rule.CostType == "ConsumeRemainingEnergy"))
+                    monsters.Add(rule.SpawnUnit);
+            }
+            CombatUnit? champion = monsters.FirstOrDefault(unit => unit.Modifiers?.IsChampion == true);
+            if (champion == null) return false;
+            double championPower = EffectiveCombatPower(champion);
+            int maxCapacity = source.PlayRules.Rooms
+                .Where(rule => rule.Enabled && !rule.IsPyre && !rule.SummonBlocked)
+                .Select(rule => rule.PlayerCapacity).DefaultIfEmpty(0).Max();
+            if (maxCapacity <= 0) return false;
+            int used = champion.Size;
+            foreach (CombatUnit other in monsters.Where(unit => unit.Modifiers?.IsChampion != true &&
+                EffectiveCombatPower(unit) > championPower).OrderByDescending(EffectiveCombatPower))
+            {
+                used += other.Size;
+                if (used > maxCapacity) return true;
+            }
+            return false;
+        }
+        private static double Priority(CardPlayRule rule, bool prioritizeChampion)
         {
             if (rule.CardType == "Monster" && rule.SpawnUnit != null)
-                return 1000 + rule.SpawnUnit.Attack * 2 + rule.SpawnUnit.Health + (rule.SpawnUnit.Modifiers?.IsChampion == true ? 500 : 0);
+                return 1000 + EffectiveCombatPower(rule.SpawnUnit) + (prioritizeChampion && rule.SpawnUnit.Modifiers?.IsChampion == true ? 500 : 0);
             if (rule.Cost == 0 && rule.CostType != "ConsumeRemainingEnergy" && rule.Effects.Any(effect => effect.Type is "Draw" or "DrawType")) return 1700;
             if (rule.Equipment != null) return 900;
             if (rule.Effects.Any(effect => effect.Statuses.Any(status => status.Id == "armor"))) return 700;

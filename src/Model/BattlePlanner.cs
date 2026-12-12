@@ -155,7 +155,8 @@ namespace MonsterTrain2Poju.Model
             BattlePlannerOptions? options, Func<BattleTurnState, RoomOutcome, double>? evaluate,
             CancellationToken cancellationToken, bool optimizeTransitions, BattleEarlyStop? earlyStop = null,
             bool cacheTrainValidation = true, Func<bool>? timeLimitReached = null, bool tryBossTargetAlternate = false,
-            IReadOnlyList<int>? secondaryDeploymentRooms = null, bool includeSharedBaselines = true)
+            IReadOnlyList<int>? secondaryDeploymentRooms = null, bool includeSharedBaselines = true,
+            IReadOnlyList<int>? nonChampionDeploymentRooms = null)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (stateKey == null) throw new ArgumentNullException(nameof(stateKey));
@@ -492,39 +493,43 @@ namespace MonsterTrain2Poju.Model
                 Rollout(strength, 1, finishFirstTurn: true);
 
             // Cover remaining deployable opening floors (e.g. the middle floor
-            // when a two-worker portfolio already assigned top and bottom) using
-            // the same legal policy, evaluator, early-stop and node/time budgets.
-            if (secondaryDeploymentRooms != null)
+            // when a two-worker portfolio already assigned top and bottom) and
+            // optional carry-first (non-Champion-biased) opening formations
+            // using the same legal policy, evaluator, early-stop and budgets.
+            void SeedOpeningRoom(int room, bool prioritizeChampion)
             {
-                foreach (int room in secondaryDeploymentRooms)
+                Node alternate = root;
+                while (!Stop() && alternate.Turns < maxTurns && !Terminal(alternate) && CanExpand(alternate))
                 {
-                    if (room == options.PreferredDeploymentRoom || room == strengthRoom) continue;
-                    Node alternate = root;
-                    while (!Stop() && alternate.Turns < maxTurns && !Terminal(alternate) && CanExpand(alternate))
+                    nodes++;
+                    SupportedActionCandidate? chosen = null;
+                    if (alternate.Actions < options.MaxActionsPerTurn)
                     {
-                        nodes++;
-                        SupportedActionCandidate? chosen = null;
-                        if (alternate.Actions < options.MaxActionsPerTurn)
-                        {
-                            chosen = workspace.Choose(alternate.State, out IReadOnlyList<UnsupportedActionAttempt> omitted,
-                                room, StopTransitions);
-                            foreach (UnsupportedActionAttempt attempt in omitted) Unsupported(attempt);
-                        }
-                        else actionLimit = true;
-                        if (chosen != null)
-                            alternate = Child(alternate, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false));
-                        else
-                        {
-                            if (cancellationToken.IsCancellationRequested || earlyStop?.Reached == true) break;
-                            BattleEndTurnCandidate? ended = BestEndTurn(alternate.State);
-                            if (ended == null) break;
-                            alternate = Child(alternate, ended.Result.State!, ended.Result.Outcome, ended.Step);
-                        }
-                        if (alternate.Turns == 0) seedTurn0States.Add(alternate.State);
-                        Consider(alternate);
+                        chosen = workspace.Choose(alternate.State, out IReadOnlyList<UnsupportedActionAttempt> omitted,
+                            room, StopTransitions, prioritizeChampion);
+                        foreach (UnsupportedActionAttempt attempt in omitted) Unsupported(attempt);
                     }
+                    else actionLimit = true;
+                    if (chosen != null)
+                        alternate = Child(alternate, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false));
+                    else
+                    {
+                        if (cancellationToken.IsCancellationRequested || earlyStop?.Reached == true) break;
+                        BattleEndTurnCandidate? ended = BestEndTurn(alternate.State);
+                        if (ended == null) break;
+                        alternate = Child(alternate, ended.Result.State!, ended.Result.Outcome, ended.Step);
+                    }
+                    if (alternate.Turns == 0) seedTurn0States.Add(alternate.State);
+                    Consider(alternate);
                 }
             }
+            if (secondaryDeploymentRooms != null)
+                foreach (int room in secondaryDeploymentRooms)
+                    if (room != options.PreferredDeploymentRoom && room != strengthRoom)
+                        SeedOpeningRoom(room, prioritizeChampion: true);
+            if (nonChampionDeploymentRooms != null)
+                foreach (int room in nonChampionDeploymentRooms)
+                    SeedOpeningRoom(room, prioritizeChampion: false);
 
             if (includeSharedBaselines)
             {

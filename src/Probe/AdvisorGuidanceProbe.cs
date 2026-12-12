@@ -107,9 +107,17 @@ namespace MonsterTrain2Poju.Probe
                     Transform? floor = guideRoot.transform.Find("Placement guidance/Target floor");
                     Require(floor != null && ((RectTransform)floor).sizeDelta.x > 10f && ((RectTransform)floor).sizeDelta.y > 10f,
                         "placement band has no projected screen geometry");
+                    Require(guideRoot.GetComponentsInChildren<Image>(true).All(image => !image.raycastTarget) &&
+                        guideRoot.GetComponentsInChildren<Text>(true).All(label => !label.raycastTarget),
+                        "placement visuals block native input");
+                    bool slotShown = Get<bool>(placement, "SlotShown");
+                    string slotLabel = Get<string>(placement, "SlotLabelText");
+                    if (slotShown)
+                        Require(!string.IsNullOrWhiteSpace(slotLabel), "slot indicator is missing its position label");
                     placementChecks++; projectionChecks++;
                     log.LogInfo("PLAYER-ADVISOR-GUIDANCE-SLOT room=" + action.RoomIndex + " position=" + action.PlayerPosition +
-                        " targetUnit=" + action.TargetUnitId + " slotShown=" + Get<bool>(placement, "SlotShown"));
+                        " targetUnit=" + action.TargetUnitId + " slotShown=" + slotShown +
+                        " slotLabel=" + slotLabel.Replace("\n", " | "));
                 }
                 finally
                 {

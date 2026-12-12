@@ -130,7 +130,7 @@ namespace MonsterTrain2Poju.Probe
             PreferredDeploymentRoom = int.Parse(Environment.GetEnvironmentVariable("MT2_PROBE_PLANNER_DEPLOYMENT_ROOM") ?? "2"),
             TacticalSeed = Environment.GetEnvironmentVariable("MT2_PROBE_PLANNER_TACTICAL_SEED") == "1",
             PlannerBackend = string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MT2_PROBE_DOTNET_PLANNER")) ? "in-process" : "dotnet",
-            TimeLimitMs = timeLimitMs,
+            TimeLimitMs = timeLimitMs, MaxNodes = SearchMaxNodes(timeLimitMs),
             WholeBattle = wholeBattle, MaxSteps = maxSteps, SearchWorkers = searchWorkers,
             StopAtBestPyreHealth = stopAtBestPyreHealth,
             Scenario = AllGameManagers.Instance?.GetSaveManager()?.GetCurrentScenarioData()?.name,
@@ -160,11 +160,14 @@ namespace MonsterTrain2Poju.Probe
             bool tactical = settings?.TacticalSeed ?? Environment.GetEnvironmentVariable("MT2_PROBE_PLANNER_TACTICAL_SEED") == "1";
             string? externalTool = playerSession ? null : Environment.GetEnvironmentVariable("MT2_PROBE_DOTNET_PLANNER");
             if (string.IsNullOrEmpty(externalTool))
-                session = new BattleAdviceSession((root, token) => ParallelBattlePlanner.Plan(root,
-                    new BattlePlannerOptions(256, horizon, 8, timeLimit: TimeSpan.FromMilliseconds(Volatile.Read(ref timeLimitMs)),
-                    preferredDeploymentRoom: floor, useTacticalSeed: tactical, allowShorterHorizon: playerSession || wholeBattle,
-                    searchToBattleEnd: wholeBattle, maxSteps: maxSteps, stopAtBestPyreHealth: stopAtBestPyreHealth), searchWorkers, token),
-                    endlessActionFloor: playerSession ? floor : null);
+                session = new BattleAdviceSession((root, token) =>
+                {
+                    int budgetMs = Volatile.Read(ref timeLimitMs);
+                    return ParallelBattlePlanner.Plan(root,
+                        new BattlePlannerOptions(SearchMaxNodes(budgetMs), horizon, 8, timeLimit: TimeSpan.FromMilliseconds(budgetMs),
+                        preferredDeploymentRoom: floor, useTacticalSeed: tactical, allowShorterHorizon: playerSession || wholeBattle,
+                        searchToBattleEnd: wholeBattle, maxSteps: maxSteps, stopAtBestPyreHealth: stopAtBestPyreHealth), searchWorkers, token);
+                }, endlessActionFloor: playerSession ? floor : null);
             else
             {
                 if (wholeBattle || searchWorkers != 1) throw new InvalidOperationException("Whole-battle/parallel search requires the in-process planner.");
@@ -274,6 +277,9 @@ namespace MonsterTrain2Poju.Probe
             if (canvas != null && Input.GetKeyDown(toggleKey)) SetPanelVisible(!panelVisible);
             if (debugSnapshots && Input.GetKeyDown(debugSnapshotKey)) WriteDebugSnapshot("manual");
         }
+
+        internal static int SearchMaxNodes(int budgetMs) =>
+            Math.Max(256, Math.Min(2048, (int)((long)budgetMs * 256 / 3000)));
 
         private void SetSearchTimeLimit(int value)
         {
@@ -800,7 +806,14 @@ namespace MonsterTrain2Poju.Probe
                 else text.Append(action.Operation == DevoteModel.Operation ? "供奉（消耗 1 能量，随机弃一张牌）" :
                     action.CardInstanceId > 0 ? CardName(action.CardInstanceId) : "房间技能");
                 text.Append(showFullPlan ? " → 第 " : "\n第 ").Append(action.RoomIndex + 1).Append(" 层");
-                if (action.PlayerPosition >= 0) text.Append(" · 部署位 ").Append(action.PlayerPosition + 1);
+                if (action.PlayerPosition >= 0)
+                {
+                    text.Append(" · 部署位 ").Append(action.PlayerPosition + 1);
+                    string? positionHint = !tentative && index == skipped
+                        ? AdvisorPlacementHighlight.DescribeLiveSlotPosition(managers.GetRoomManager()?.GetRoom(action.RoomIndex), action.PlayerPosition)
+                        : action.PlayerPosition == 0 ? "最前" : null;
+                    if (!string.IsNullOrEmpty(positionHint)) text.Append("（").Append(positionHint).Append("）");
+                }
                 if (action.TargetSpawnPointIndex >= 0) text.Append(" · 目标部署位 ").Append(action.TargetSpawnPointIndex + 1);
                 text.Append(AdvisorForecastPresentation.Choices(action, CardChoiceName, id =>
                     managers.GetSaveManager().GetAllGameData().FindCardData(id)?.GetName() ?? id));
