@@ -93,28 +93,42 @@ namespace MonsterTrain2Poju.Model
 
         internal static bool CalibratedOuterBossOwners(CombatRelicState[] owners, string asset)
         {
-            if (asset == OuterBossDefinitions.CaelShieldTrial)
-                return owners.Length == 0 || CalibratedCaelShieldTrialOwners(owners);
-            return owners.Length == 0 || (asset is "Boss_Level8_AllyBuffer" or "Boss_Level8_Fragile" or "Boss_Level8_Corrupter" ||
-                // Arkion's conditional Pyre damage uses the same captured
-                // Covenant stats and ordered birth callbacks as ordinary waves.
-                // Owner identities/effect signatures and birth origins remain
-                // validated below; this encounter is not limited to rank two.
-                OuterBossDefinitions.IsArkionPyre(asset) ||
-                (OuterBossDefinitions.IsArkionRage(asset) || asset == "Boss_Level6_AngelDuo_Entropic_Variant2_IncantHealth" ||
-                    asset == "Boss_Level3_Fleshweaver_Corruption") &&
-                    NaturalMerchantOwners(owners) ||
-                (OuterBossDefinitions.IsAngelDuo(asset) || OuterBossDefinitions.IsCael(asset) ||
-                    OuterBossDefinitions.IsArkionPyre(asset) || OuterBossDefinitions.IsArkionRage(asset) || OuterBossDefinitions.IsArkionPush(asset) ||
-                    OuterBossDefinitions.IsFleshweaver(asset)) &&
-                    owners.All(owner => owner.AssetKey is "Covenant01_StrongerEnemiesMoreCards" or "Covenant02_BattlesNewEnemies")) &&
-                CalibratedOrdinaryWaveOwners(owners);
+            if (owners.Length == 0) return true;
+            if (!OrderedOwners(owners) || !CalibratedOrdinaryWaveOwners(owners)) return false;
+            return asset is "Boss_Level8_AllyBuffer" or "Boss_Level8_Fragile" or "Boss_Level8_Corrupter" ||
+                OuterBossDefinitions.IsArkionPyre(asset) || OuterBossDefinitions.IsArkionRage(asset) ||
+                OuterBossDefinitions.IsArkionPush(asset) || OuterBossDefinitions.IsFleshweaver(asset) ||
+                OuterBossDefinitions.IsAngelDuo(asset) || OuterBossDefinitions.IsCael(asset) ||
+                OuterBossDefinitions.IsCaelTrial(asset);
         }
 
-        private static bool NaturalMerchantOwners(CombatRelicState[] owners) => owners.Length == 3 &&
-            owners.Select(owner => owner.DataId).SequenceEqual(new[] {
-                "d3b53481-f26b-4344-ae8e-ec80b28d6004", "92c18b99-e4c0-4953-ba2c-4815f570a66e",
-                "dcb31cd7-4293-4b07-b396-5456a0ce0b6e" }) && MerchantOnlyOwner(owners[2]);
+        private static bool OrderedOwners(CombatRelicState[] owners)
+        {
+            int previous = -1;
+            for (int i = 0; i < owners.Length; i++)
+            {
+                int rank = CovenantRank(owners[i].AssetKey);
+                if (rank < 0 || rank <= previous) return false;
+                previous = rank;
+            }
+            return true;
+        }
+
+        private static int CovenantRank(string assetKey) => assetKey switch
+        {
+            "Covenant00_FTUE" => 0,
+            "Covenant01_StrongerEnemiesMoreCards" => 1,
+            "Covenant02_BattlesNewEnemies" => 2,
+            "Covenant03_MerchantCostsIncrease" => 3,
+            "Covenant04_StrongerBosses" => 4,
+            "Covenant05_VengefulShards" => 5,
+            "Covenant06_RandomDudUpgradeOnDraft" => 6,
+            "Covenant07_NoRespite" => 7,
+            "Covenant08_StrongerEnemies" => 8,
+            "Covenant09_PyreDamage" => 9,
+            "Covenant10_ChosenEnemiesDuringFlyingBosses" => 10,
+            _ => -1
+        };
 
         // Original additive Covenant controls. Authored stats remain separate
         // from the native birth adjustments; other definitions stay guarded.

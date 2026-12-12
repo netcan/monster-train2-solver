@@ -12,12 +12,34 @@ namespace MonsterTrain2Poju.Model
 
         private static readonly HashSet<string> SafeIndirectTreasureEffects = new(StringComparer.Ordinal)
         {
-            // Start-of-combat, run setup, spawn and static stat effects are materialized
-            // in the captured state and do not run again during the discard cast.
+            // Start-of-combat, run setup, draft, merchant, visual/tooltip, spawn,
+            // post-battle, end-of-combat, and static stat effects do not run card-play
+            // callbacks during an indirect discard-triggered Treasure cast.
+            "RelicEffectNull", "RelicEffectAddCardsNull", "RelicEffectOnlyTooltips",
+            "RelicEffectBalatroBananaShake", "RelicEffectOnSpawnHeroSubstitution",
             "RelicEffectSpawnUnitStartOfCombat", "RelicEffectPurgeStarterDeck", "RelicEffectAddCardSetStartOfRun",
             "RelicEffectEnableSpecialCharacters", "RelicEffectModifyCharacterMaxHealth", "RelicEffectModifyCharacterAttackDamage",
-            "RelicEffectModifyMerchantRerollCosts", "RelicEffectModifyMerchantPurgeCosts", "RelicEffectAddTrigger",
-            "RelicEffectAddStatusEffectOnSpawn", "RelicEffectAddCardsStartOfRun", "RelicEffectAddBonusCardToCardDrafts",
+            "RelicEffectModifyCharacterMaxHealthPerRarityType",
+            "RelicEffectModifyCardAttack", "RelicEffectModifyCardHealth", "RelicEffectModifyCardHealthPerRarityType",
+            "GrosMichelRelicEffectChanceToDestroySelf", "RelicEffectChanceToDestroySelf",
+            "RelicEffectModifyMerchantRerollCosts", "RelicEffectModifyMerchantPurgeCosts", "RelicEffectModifyMerchantAllCosts",
+            "RelicEffectAddTrigger", "RelicEffectAddStatusEffectOnSpawn", "RelicEffectAddStatusEffectOnFirstSpawn",
+            "RelicEffectAddStatusEffectPerDevotionOnSpawn", "RelicEffectRemoveStatusEffectOnSpawn",
+            "RelicEffectAddStatusEffectToTeamOnSpawn", "RelicEffectAddStatusEffectOnEnterRoomIndex",
+            "RelicEffectAddStatusOnUnitMovedUpDown", "RelicEffectEndlessScalingOnSpawn",
+            "RelicEffectAddCardsStartOfRun", "RelicEffectAddBonusCardToCardDrafts", "RelicEffectOverrideCardDraftRarity",
+            "RelicEffectAddStartingUpgradeToCardDrafts", "RelicEffectChangeNumCardsToApplyRandomDraftEnhancerTo",
+            "RelicEffectModifyTowerMaxHealth", "RelicEffectAddSpellUpgradeSlot", "RelicEffectAddUnitUpgradeSlot",
+            "RelicEffectCardUpgrade", "RelicEffectCardUpgradeRandomCardsInDeck", "RelicEffectModifyTrialGoldRewards",
+            "RelicEffectAddPostBattleReward", "RelicEffectAddPostBattleRewardOnBossDeath", "RelicEffectBuffPyreForBossKill",
+            "RelicEffectCopyRandomCardFromDeckEndOfBattle", "RelicEffectModifyGoldEndOfBattle",
+            "RelicEffectModifyDragonsHoardEndOfBattle", "RelicEffectModifyDragonsHoardCap",
+            "RelicEffectReplaceChampion", "RelicEffectModifyTrial", "RelicEffectDisableRoomPreview",
+            "RelicEffectModifyMonsterCapacity", "RelicEffectRoomMonsterCapacityModifier", "RelicEffectBlockRoomSummon",
+            "RelicEffectTrainRoomAttachmentsAlwaysEmbedded", "RelicEffectModifyPyreHealth", "RelicEffectModifyPyreAttack",
+            "RelicEffectAdditionalForgePoints", "RelicEffectModifyForgeUpgrade",
+            "RelicEffectHealOnMoonPhase", "RelicEffectApplyCardUpgradeToHandEndOfTurnOnMoon",
+            "RelicEffectAddTempSoloUnitUpgradeStartOfTurn", "RelicEffectDamageEnemyOnAscend", "RelicEffectDamageEnemyOnDescend",
             "RelicEffectNoRespiteWaves", "RelicEffectDamagePyreStartOfRun", "RelicEffectAddTempUpgrade",
             // Only fires on exhaust; IsSafeIndirectTreasureRelic additionally requires
             // the cast card to have no exhaust/consume trait.

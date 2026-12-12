@@ -159,8 +159,10 @@ namespace MonsterTrain2Poju.Model
                 return false;
             CombatRelicState[] covenants = context.Relics.Where(owner => owner.IsCovenant == true).ToArray();
             bool calibratedStats = covenants.Length == 0 ? birthStats == null :
-                unit.AssetKey == CaelShieldTrial && birthStats is { Attack: 0, Health: 700 } &&
-                TrueFinalBossCovenantModel.CalibratedCaelShieldTrialOwners(covenants) &&
+                (unit.AssetKey == CaelShieldTrial && TrueFinalBossCovenantModel.CalibratedCaelShieldTrialOwners(covenants)
+                    ? birthStats is { Attack: 0, Health: 700 }
+                    : TrueFinalBossCovenantModel.CalibratedOuterBossOwners(covenants, unit.AssetKey) &&
+                        birthStats is { Attack: >= 0, Health: >= 0 }) &&
                 birthStats.CovenantIds.SequenceEqual(covenants.Select(owner => owner.DataId));
             if (!calibratedStats) return false;
             (string ownerId, string ownerKey) = unit.AssetKey switch

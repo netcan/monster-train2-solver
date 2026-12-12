@@ -108,10 +108,13 @@ namespace MonsterTrain2Poju.Model
                 !owner.EffectTypes.Select((effect, index) => effect == (index == 0 ? substitution :
                     index == massIndex ? "RelicEffectAddStatusEffectOnSpawn" : "RelicEffectNull")).All(matches => matches))
                 return false;
-            if (mini.HeroDefinition is not { Ascends: true, Loops: false, CompanionBoss: false, BirthStats: null,
+            bool hasCovenants = state.Context!.Relics?.Any(relic => relic.IsCovenant == true) == true;
+            if (mini.HeroDefinition is not { Ascends: true, Loops: false, CompanionBoss: false,
                     ExternalInteractions.Count: 0, Unit: { Id: 0, Team: CombatTeam.Enemy, CanAttack: true, IsBoss: false,
                         EndsBattleOnDeath: false, SpawnerCardId: 0, Size: 1, Subtypes.Count: 0, Ability: null,
-                        Modifiers.Upgrades.Count: 0 } unit } || unit.AssetKey != replacement ||
+                        Modifiers.Upgrades.Count: 0 } unit } ||
+                (hasCovenants ? mini.HeroDefinition.BirthStats == null : mini.HeroDefinition.BirthStats != null) ||
+                unit.AssetKey != replacement ||
                 unit.Attack != attack || unit.BaseAttack != attack || unit.Health != health || unit.MaxHealth != health ||
                 unit.Triggers.FirstOrDefault() is not { Kind: "OnSpawn", IgnoreSilence: true, Once: false, RemoveOnRelentlessChange: false,
                     Effects: [{ Type: "CardEffectFloorRearrange", Action: {

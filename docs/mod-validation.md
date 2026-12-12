@@ -2355,3 +2355,36 @@ browse/history/debug snapshot 检查通过。实机 Unity Mono 首回合热态 2
 `c9aa99ee...b82`），备份/回执
 `BepInEx/PojuBackups/SearchPerfOpt-20261212-225149/installation.json`，配置
 哈希未变（`85ab790c...a0`）。未跑 Mac 构建与全量千归档回归。
+
+## 高契约飞行 Boss、肉团泰坦试炼召唤与弃牌 Treasure 间接施法泛化 · 0.2.444 · 2026-12-13
+
+`TrueFinalBossCovenantModel.CalibratedOuterBossOwners` 新增严格升序契约等级校验
+`OrderedOwners`，并对已建模的战役飞行 Boss（Ring 8 三 Boss、Ring 3 `Arkion` /
+`Fleshweaver` 全三系、Ring 6 `AngelDuo` / `Cael` / `CaelTrial` 全三系）泛化放行
+`CalibratedOrdinaryWaveOwners`（契约 1–10）；`OuterBossDefinitions.CalibratedCaelTrial`
+保留契约 2 `+700 HP` 守卫并在高契约校验非负 `BirthStats` 与契约来源；
+`TriggeredSummonModel.KnownFleshweaverTrial` 放行经 `ValidateBirthStats` 校验的契约
+`BirthStats`（`KnownAthaneRock` 保留原门控）；`IndirectSpellModel.SafeIndirectTreasureEffects`
+补齐不触发出牌回调的占位/视觉/开局/抽选/静态属性/出生/终局类遗物 effect（含
+`BalatroEventGrosMichel` 与 `Enemy_Boss_Level3_ImmortalMass_*_TitanTrial`）。详见
+[high-covenant-outer-bosses-and-treasure.md](high-covenant-outer-bosses-and-treasure.md)。
+
+实机契约 10 + 泰坦试炼 F9 快照（`snapshot-20261212-134312-516-manual-g67.json`，
+`Level3ImmortalMass_MoreMass`）全 6 组配置均达到 `UnsupportedAttempts=0`，正常生成
+`7/800`、`mass=12` 肉团并完成小肉团受击召唤与弃牌 `Treasure` 间接施法，完整状态/RNG
+重放一致且 5 项负向守卫均拦截。Fleshweaver 三系试炼、Cael 全部 4 组试炼、AngelDuo /
+Arkion 契约 3 与 10、Athane 召唤、Devote Treasure、OriginalOpeningForsaken 契约 10、
+`Check-CovenantOuterBosses -StartingRank 10` 均通过。
+
+聚焦原生验收（worker3）：profile
+`.probe-runs/full-battle-units-spells-and-junk-20261213-000842-4543493b`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+四项失败计数 0、`NativeSeconds=85.63`、Trace SHA256
+`0384754e62c3b7113e4d1f31b2daad69d70b2897169a02c505aa5deea2f407d1`；
+`PLAYER-ADVISOR-PASS version=0.2.444.0 publications=30` 及全部既有检查通过。
+
+安装：2026-12-13 00:10:27（游戏停止时）完成备份与替换，三个安装 DLL 与验收构建逐字节
+一致（Advisor `84fb811e...0e`、Model `1b9647c1...22`、FixtureArchive
+`65a7c007...17`），备份/回执
+`BepInEx/PojuBackups/HighCovenantBossAndTreasure-20261213-001027/installation.json`，
+配置哈希未变（`85ab790c...a0`）。未跑 Mac 构建与全量千归档回归。

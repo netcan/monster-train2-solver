@@ -58,8 +58,8 @@ internal static class ArkionRageChecks
             Require(!TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners.Take(2).Append(changedMerchant).ToArray(), Boss) &&
                 !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners.Reverse().ToArray(), Boss) &&
                 !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners.Append(merchant).ToArray(), Boss) &&
-                !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners, "Boss_Level3_Arkion_PushAttack") &&
-                !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners, "Boss_Level6_Cael_AtkHP"),
+                !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners, "Boss_Level3_Arkion_DamagePyre_TitanTrial") &&
+                !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners, "Boss_Level8_AllyBuffer_TitanTrial"),
                 "Natural Rage must not admit changed combat effects, owner order/duplicates or uncalibrated boss combinations.");
         }
         Console.WriteLine("ARKION-RAGE-BIRTH PASS: raw7/425, native7/625, exact original relic-installed self Rage2 Harvest and complete creation/placement/controller/RNG.");

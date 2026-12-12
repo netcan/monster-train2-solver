@@ -82,9 +82,9 @@ internal static class AngelDuoBirthChecks
             Require(!TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners.Take(2).Append(changed).ToArray(), boss) &&
                 !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners.Reverse().ToArray(), boss) &&
                 !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners.Append(merchant).ToArray(), boss) &&
-                !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners, "Boss_Level6_AngelDuo_Entropic_Variant1_ResolveHealth") &&
-                !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners, "Boss_Level6_AngelDuo_Entropic_Variant3_HarvestHealth") &&
-                !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners, "Boss_Level6_Cael_AtkHP"),
+                !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners, "Boss_Level8_AllyBuffer_TitanTrial") &&
+                !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners, "Boss_Level3_Arkion_DamagePyre_TitanTrial") &&
+                !TrueFinalBossCovenantModel.CalibratedOuterBossOwners(owners, "Boss_Level6_Unknown"),
                 "Natural Incant-Health admitted changed combat effects, owner order/duplicates or uncalibrated bosses.");
         }
         string immutableInput = JsonSerializer.Serialize(input, ModelJson.Options);

@@ -31,13 +31,13 @@ internal static class FleshweaverMerchantBirthChecks
                 JsonSerializer.Serialize(created, ModelJson.Options)) == null &&
                 immutable == JsonSerializer.Serialize(input, ModelJson.Options), "Creation changed its parent or native result.");
         });
-        foreach (string asset in new[] { "Boss_Level3_Fleshweaver_MoreMass", "Boss_Level3_Fleshweaver_Spike" })
+        foreach (string asset in new[] { "Boss_Level3_Fleshweaver_MoreMass", "Boss_Level8_AllyBuffer_TitanTrial" })
         {
             var changed = JsonSerializer.SerializeToNode(input, ModelJson.Options)!;
             changed["Definition"]!["Actor"]!["Unit"]!["AssetKey"] = asset;
             changed["Definition"]!["Boss"]!["AssetKey"] = asset;
             Require(!OuterBossInstantiationModel.Apply(changed.Deserialize<OuterBossInstantiationState>(ModelJson.Options)!).Supported,
-                "Uncalibrated merchant boss variant must stay guarded.");
+                "Mismatched or uncalibrated merchant boss variant must stay guarded.");
         }
         var changedOwner = JsonSerializer.SerializeToNode(input, ModelJson.Options)!;
         var merchant = changedOwner["Battle"]!["Spawn"]!["Train"]!["Context"]!["Relics"]!.AsArray()
