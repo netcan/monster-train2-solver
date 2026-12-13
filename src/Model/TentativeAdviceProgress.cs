@@ -27,6 +27,25 @@ namespace MonsterTrain2Poju.Model
             return action.TargetUnitId == targetId ? action : null;
         }
 
+        // Targetless or room-wide choice spells (e.g. Offering Token) are often
+        // cast on whichever floor the camera is viewing; still show the planned
+        // modal/hand choice hint while keeping post-choice verification strict.
+        internal static PlayCardAction? MatchedRoomAgnosticCardChoice(IReadOnlyList<BattleSearchStep> steps, int offset,
+            int cardId, int targetId)
+        {
+            if (offset < 0 || offset >= steps.Count || targetId != 0) return null;
+            PlayCardAction? action = steps[offset].Action;
+            if (steps[offset].IsEndTurn || action == null || action.CardInstanceId != cardId ||
+                action.ActivatorUnitId != 0 || action.ActivatorRoomIndex.HasValue ||
+                action.TargetSpawnPointIndex >= 0 || action.PlayerPosition >= 0 || action.TargetUnitId != 0)
+                return null;
+            bool cardChoice = action.RecursionSelections.Count == 1 && action.MixSelections.Count == 0 &&
+                action.SummonSelections.Count == 0 && action.RecursionSelections[0].CardInstanceIds.Count > 0;
+            bool mixChoice = action.MixSelections.Count > 0 && action.RecursionSelections.Count == 0 &&
+                action.SummonSelections.Count == 0;
+            return cardChoice || mixChoice ? action : null;
+        }
+
         internal static SummonChoiceSelection? MatchedSummonAbility(IReadOnlyList<BattleSearchStep> steps, int offset, int cardId,
             int actorId, int room, int dropPosition)
         {

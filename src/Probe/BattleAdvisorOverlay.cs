@@ -1182,6 +1182,10 @@ namespace MonsterTrain2Poju.Probe
                 drop?.GetIndexInRoom() ?? -1, targetId, true);
             PlayCardAction? planned = TentativeAdviceProgress.MatchedCard(displayed.Plan.Steps, tentativeSteps, cardId,
                 room, drop?.GetIndexInRoom() ?? -1, targetId);
+            if (planned == null && (card.GetTargetless() || card.GetTargetsRoom()) &&
+                !card.DoesAnyEffectTarget(TargetMode.DropTargetCharacter))
+                planned = TentativeAdviceProgress.MatchedRoomAgnosticCardChoice(displayed.Plan.Steps, tentativeSteps,
+                    cardId, targetId);
             if (planned != null && planned.RecursionSelections.Count == 1 && planned.MixSelections.Count == 0 &&
                 planned.SummonSelections.Count == 0 && planned.RecursionSelections[0].CardInstanceIds.Count > 0)
             {

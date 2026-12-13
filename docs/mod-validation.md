@@ -2714,3 +2714,33 @@ O(1) 精确续算快路径 + `.NET 8` 守护进程续算卸载，在保持完整
 `71aee3fd...48`、PojuPlannerWorker.exe `80674ea8...ee`），配置文件哈希未变（`07062daa...b1`），回执
 `BepInEx/PojuBackups/SpikeRocksT2Trial-20261213-210201/installation.json`。
 未跑 Mac 构建与全量千归档回归。
+
+## 无目标/房间选牌法术跨层保留选牌提示 · 0.2.455 · 2026-12-13
+
+针对 `0.2.454` 实机 `advice.jsonl` Seq 29–30（建议在 3 层释放 `献祭代币 · 选择 盾牌乘务员`，玩家在 1 层直接释放
+无目标 `献祭代币` 导致 `HandSelectionUI` 未弹出弃牌提示与青色高亮）完成修复：
+（1）在 `TentativeAdviceProgress` 新增 `MatchedRoomAgnosticCardChoice`（保持原严格 `MatchedCard` / `Matches` 语义不变），
+在 `BattleAdvisorOverlay.PrepareCardInput` 对无目标或房间型且不指向单位的选牌/调配法术（如 `献祭代币`）在楼层不同时
+回退匹配选牌提示，确保打开 `HandSelectionUI` / 选牌弹窗后仍正常显示 `"选择 …"` 与青色高亮，而选牌完成后的完整状态/RNG
+验证仍保持严格一致；
+（2）在 `TentativeAdviceProgressChecks` 补齐跨层选牌/调配正负向回归用例。
+
+离线回归：`Check-BattleAdvisor`（含更新后的 `TentativeAdviceProgressChecks`、`PREVIEW-CONTINUATION PASS`、
+`DOTNET-WORKER PASS`、`SUFFIX-REPAIR PASS` 与 3 组自然原生对）全绿。
+
+聚焦原生验收（worker3 实测 `0.2.455.0` Unity Mono ↔ `.NET 8.0.29` 零降级通信）：profile
+`.probe-runs/full-battle-units-spells-and-junk-20261213-214214-9db51d4b`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+四项失败计数全 0、`NativeSeconds=85.93`、Trace SHA-256
+`bfe6ef7cc7c9648b2d93c82e865e5715e7c6a5fa1e351f16be646cfb014c0863`；
+`PLAYER-ADVISOR-PASS version=0.2.455.0 publications=26`、
+`PLAYER-PRESENTATION-PASS retainedInputs=106 pendingFrames=4883 reusedPublications=21 scrolledPublications=1 resets=2 budgetChanges=4 collapsedTurnResets=3`、
+`PLAYER-GUIDANCE-PASS persistent=1 placement=1 deselect=1 dim=1 projection=1 purity=1`、
+`NATIVE-BRANCH-CARD-MASK-CAPTURE PASS (940 contexts)`，退出零孤儿进程。
+
+安装：2026-12-13 21:44:02（游戏未运行）备份 `0.2.454` 并安装 `0.2.455.0` 插件三 DLL 至
+`BepInEx/plugins/PojuAdvisor/`、6 个 `.NET 8` 守护进程文件至 `BepInEx/PojuAdvisor/worker/`
+（逐字节 SHA-256 校验一致，Advisor `c33d334f...e0`、双边 Model `9601d377...db`、FixtureArchive
+`e4b9f631...3d`、PojuPlannerWorker.exe `7b4d23de...42`），配置文件哈希未变（`06ebd66e...d2`），回执
+`BepInEx/PojuBackups/RoomAgnosticCardChoice-20261213-214402/installation.json`。
+未跑 Mac 构建与全量千归档回归。
