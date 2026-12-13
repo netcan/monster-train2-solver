@@ -2655,3 +2655,32 @@ O(1) 精确续算快路径 + `.NET 8` 守护进程续算卸载，在保持完整
 `a8ed2680...62`、PojuPlannerWorker.exe `fa0d28e4...e9`），配置文件哈希未变（`b7276ff3...32`），回执
 `BepInEx/PojuBackups/AbilityHighlightAndHoverRebase-20261213-194825/installation.json`。
 未跑 Mac 构建与全量千归档回归。
+
+## 选牌后建议面板滚动复位修复与右侧自动显隐滚动条 · 0.2.453 · 2026-12-13
+
+针对 `0.2.452` 实机 F9 快照（`g17`）与诊断日志（`advice.jsonl` Seq 61–64）复现的“手牌高亮第 4 张而面板顶行显示第 3 步”问题完成修复：
+（1）根因：打出 `献祭代币` 等需要选牌/提示的牌时，面板临时切为 1 行 `"选择 …"` / `"正在核对局面…"`；在 Unity `ScrollRect` 中
+内容高度小于视口高度时 `verticalNormalizedPosition` 会返回 `0`（最底端），随后同回合复用续算触发 `preserveScroll` 将 `0` 写回，
+把多步方案强行滚至底端隐藏第 1、2 步。
+（2）在 `BattleAdvisorOverlay` / `BattleAdvisorOverlay.MixChoice` 新增 `bodyShowingPlan` 状态标记、`IsPlanScrollable()`、
+`ReadPreservedScroll()` 与 `SetTransientBodyText()`，仅当先前确实展示方案且内容超出视口高度时才保留滚动位置，否则一律复位至顶部第 1 步；
+同时在 `Plan viewport` 右侧添加 6px 自动显隐垂直 `Scrollbar`（`AutoHide`，不挤压正文宽度与悬停几何）。
+（3）在 `AdvisorPresentationProbe` 新增 `CheckChoiceScrollReset()` 真实 Unity `ScrollRect` 回归测试（覆盖瞬态提示、短方案与长方案 3 种场景及滚动条校验）。
+
+聚焦原生验收（worker3 实测 `0.2.453.0` Unity Mono ↔ `.NET 8.0.29` 零降级通信）：profile
+`.probe-runs/full-battle-units-spells-and-junk-20261213-203848-2d95b6e5`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+四项失败计数全 0、`NativeSeconds=84.17`、Trace SHA-256
+`b295ee4a6ffdb1c2625254e362a7dd54aabfd38a1035e15dc340c1d181a24ff0`；
+`PLAYER-ADVISOR-PASS version=0.2.453.0 publications=26`、
+`PLAYER-ADVISOR-SCROLL-RESET-PASS cases=3 scrollbar=AutoHide`、
+`PLAYER-PRESENTATION-PASS retainedInputs=106 pendingFrames=4868 reusedPublications=21 scrolledPublications=1 resets=2 budgetChanges=4 collapsedTurnResets=3`、
+`PLAYER-ADVISOR-GUIDANCE-PASS persistent=1 placement=1 deselect=1 raycasts=1 dim=1 projection=1 purity=1`、
+`NATIVE-BRANCH-CARD-MASK-CAPTURE PASS (962 contexts)`，退出零孤儿进程。
+
+安装：2026-12-13 20:41:08（游戏未运行）备份 `0.2.452` 并安装 `0.2.453.0` 插件三 DLL 至
+`BepInEx/plugins/PojuAdvisor/`、6 个 `.NET 8` 守护进程文件至 `BepInEx/PojuAdvisor/worker/`
+（逐字节 SHA-256 校验一致，Advisor `eac5a8c8...41`、双边 Model `35a73333...8c`、FixtureArchive
+`4bd59d18...e6`、PojuPlannerWorker.exe `7ec8da03...b8`），配置文件哈希未变（`a992a8c2...34`），回执
+`BepInEx/PojuBackups/ScrollResetAndScrollbar-20261213-204038/installation.json`。
+未跑 Mac 构建与全量千归档回归。

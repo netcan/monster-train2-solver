@@ -61,6 +61,7 @@ namespace MonsterTrain2Poju.Probe
             CheckSearchBudget();
             CheckForecastScope();
             CheckCardIdentity();
+            CheckChoiceScrollReset();
             CheckDebugSnapshot();
         }
 
@@ -228,6 +229,60 @@ namespace MonsterTrain2Poju.Probe
                 "card descriptions/hover changed native state, RNG, capture/search counts or published advice");
             log.LogInfo("PLAYER-ADVISOR-CARD-IDENTITY-PASS descriptions=" + cardIdentityChecks + " hovers=" + cardHoverChecks +
                 " duplicateNativeTitles=" + (selected[0].GetTitle() == selected[1].GetTitle()) + " captures=0 searches=0");
+        }
+
+        private static void CheckChoiceScrollReset()
+        {
+            var body = Field<Text>("body");
+            var scroll = Field<ScrollRect>("planScroll");
+            var showingPlanField = AccessTools.Field(type, "bodyShowingPlan");
+            var readPreserved = AccessTools.Method(type, "ReadPreservedScroll");
+            var setTransient = AccessTools.Method(type, "SetTransientBodyText");
+            Require(scroll.verticalScrollbar != null && scroll.verticalScrollbarVisibility == ScrollRect.ScrollbarVisibility.AutoHide,
+                "advice scroll viewport lacks an auto-hiding vertical scrollbar");
+            string previousText = body.text;
+            bool previousShowingPlan = (bool)showingPlanField.GetValue(overlay);
+            float previousScroll = scroll.verticalNormalizedPosition;
+            try
+            {
+                // 1. Short transient choice / verification message must never
+                // leave Unity's zero normalized position to snap the next plan
+                // to the bottom.
+                setTransient.Invoke(overlay, new object[] { "正在核对局面…" });
+                Canvas.ForceUpdateCanvases();
+                float afterTransient = (float)readPreserved.Invoke(overlay, new object[] { true });
+                Require(Math.Abs(afterTransient - 1f) < .005f,
+                    "transient status text preserved a non-top scroll position: " + afterTransient);
+
+                // 2. Short plan text that fits in the viewport also reports 0
+                // in Unity ScrollRect; treat non-scrollable plans as top.
+                body.text = "短方案\n1. 结束回合";
+                showingPlanField.SetValue(overlay, true);
+                LayoutRebuilder.ForceRebuildLayoutImmediate(body.rectTransform);
+                Canvas.ForceUpdateCanvases();
+                float afterShortPlan = (float)readPreserved.Invoke(overlay, new object[] { true });
+                Require(Math.Abs(afterShortPlan - 1f) < .005f,
+                    "non-scrollable plan preserved a non-top scroll position: " + afterShortPlan);
+
+                // 3. Tall scrollable plan keeps the user's explicit reading position.
+                body.text = string.Join("\n", Enumerable.Range(1, 40).Select(line => line + ". 测试步骤"));
+                showingPlanField.SetValue(overlay, true);
+                LayoutRebuilder.ForceRebuildLayoutImmediate(body.rectTransform);
+                Canvas.ForceUpdateCanvases();
+                scroll.verticalNormalizedPosition = .37f;
+                float afterTallPlan = (float)readPreserved.Invoke(overlay, new object[] { true });
+                Require(Math.Abs(afterTallPlan - .37f) < .01f,
+                    "scrollable plan lost its preserved reading position: " + afterTallPlan);
+            }
+            finally
+            {
+                body.text = previousText;
+                showingPlanField.SetValue(overlay, previousShowingPlan);
+                LayoutRebuilder.ForceRebuildLayoutImmediate(body.rectTransform);
+                Canvas.ForceUpdateCanvases();
+                scroll.verticalNormalizedPosition = previousScroll;
+            }
+            log.LogInfo("PLAYER-ADVISOR-SCROLL-RESET-PASS cases=3 scrollbar=AutoHide");
         }
 
         private static void CheckSearchBudget()

@@ -36,13 +36,7 @@ namespace MonsterTrain2Poju.Probe
                     guidance = "选择 " + AdvisorCardPresentation.Plain(chosen.GetCardState().GetTitle()) + " · 第 " + (index + 1) + " 项";
             }
             if (guidance == null) return false;
-            if (body.text != guidance)
-            {
-                body.text = guidance;
-                LayoutRebuilder.ForceRebuildLayoutImmediate(body.rectTransform);
-                planScroll.StopMovement();
-                planScroll.verticalNormalizedPosition = 1;
-            }
+            SetTransientBodyText(guidance);
             showingCardChoice = true;
             SetPending(true);
             return true;
@@ -69,7 +63,7 @@ namespace MonsterTrain2Poju.Probe
             var items = (List<IDraftableUI>)elixirDraftItems.GetValue(screen);
             if (chosen == null || pendingMixChoice?.Choose(items.IndexOf(chosen)) != true) ClearElixirChoice();
             elixirChoiceScreen = null;
-            if (showingCardChoice) body.text = "正在核对局面…";
+            if (showingCardChoice) SetTransientBodyText("正在核对局面…");
             showingCardChoice = false;
         }
 

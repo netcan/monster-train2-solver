@@ -43,6 +43,8 @@ namespace MonsterTrain2Poju.Probe
         private Text body = null!, pauseLabel = null!, toggleLabel = null!, planLabel = null!, statusLabel = null!;
         private Text? budgetLabel;
         private ScrollRect planScroll = null!;
+        private RectTransform? planScrollbarRect;
+        private bool bodyShowingPlan;
         private AdvisorCardHover cardHover = null!;
         private bool showFullPlan;
         private Font? uiFont;
@@ -278,6 +280,29 @@ namespace MonsterTrain2Poju.Probe
             planScroll = viewport.GetComponent<ScrollRect>(); planScroll.viewport = viewRect; planScroll.content = content;
             planScroll.horizontal = false; planScroll.vertical = true; planScroll.scrollSensitivity = 35;
             planScroll.movementType = ScrollRect.MovementType.Clamped;
+            var track = new GameObject("Plan scrollbar", typeof(RectTransform), typeof(Image), typeof(Scrollbar));
+            track.transform.SetParent(panel.transform, false);
+            planScrollbarRect = track.GetComponent<RectTransform>();
+            planScrollbarRect.anchorMin = planScrollbarRect.anchorMax = planScrollbarRect.pivot = new Vector2(0, 1);
+            planScrollbarRect.anchoredPosition = new Vector2(446, -92);
+            planScrollbarRect.sizeDelta = new Vector2(6, 208);
+            track.GetComponent<Image>().color = new Color(1f, 1f, 1f, .09f);
+            var slidingArea = new GameObject("Sliding Area", typeof(RectTransform));
+            slidingArea.transform.SetParent(track.transform, false);
+            RectTransform slideRect = slidingArea.GetComponent<RectTransform>();
+            slideRect.anchorMin = Vector2.zero; slideRect.anchorMax = Vector2.one; slideRect.offsetMin = slideRect.offsetMax = Vector2.zero;
+            var handle = new GameObject("Handle", typeof(RectTransform), typeof(Image));
+            handle.transform.SetParent(slidingArea.transform, false);
+            RectTransform handleRect = handle.GetComponent<RectTransform>();
+            handleRect.anchorMin = Vector2.zero; handleRect.anchorMax = Vector2.one; handleRect.offsetMin = handleRect.offsetMax = Vector2.zero;
+            Image handleImage = handle.GetComponent<Image>();
+            handleImage.color = new Color(.55f, .72f, .84f, .62f);
+            Scrollbar scrollbar = track.GetComponent<Scrollbar>();
+            scrollbar.direction = Scrollbar.Direction.BottomToTop;
+            scrollbar.handleRect = handleRect;
+            scrollbar.targetGraphic = handleImage;
+            planScroll.verticalScrollbar = scrollbar;
+            planScroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
             body.supportRichText = false;
             cardHover = body.gameObject.AddComponent<AdvisorCardHover>();
             cardHover.Body = body; cardHover.Viewport = viewRect; cardHover.Layer = (RectTransform)canvas.transform;
@@ -429,6 +454,7 @@ namespace MonsterTrain2Poju.Probe
             showFullPlan = expanded;
             panel.GetComponent<RectTransform>().sizeDelta = new Vector2(460, expanded ? 620 : 365);
             planScroll.viewport.sizeDelta = new Vector2(424, expanded ? 450 : 208);
+            if (planScrollbarRect != null) planScrollbarRect.sizeDelta = new Vector2(6, expanded ? 450 : 208);
             foreach (Text label in new[] { pauseLabel, planLabel })
             {
                 RectTransform button = (RectTransform)label.transform.parent;
@@ -438,9 +464,37 @@ namespace MonsterTrain2Poju.Probe
             refresh.anchoredPosition = new Vector2(18, expanded ? -570 : -315);
             planLabel.text = expanded ? "收起方案" : "完整方案";
             if (displayed != null && !showingCardChoice && !HasPendingElixirChoice)
+            {
                 body.text = DescribeAdvice(displayed, tentativeSteps);
+                bodyShowingPlan = true;
+                LayoutRebuilder.ForceRebuildLayoutImmediate(body.rectTransform);
+            }
+            planScroll.StopMovement();
             planScroll.verticalNormalizedPosition = 1;
             if (displayed != null && tentativeSteps == 0 && !showingCardChoice) RecordDiagnosticView("view");
+        }
+
+        private bool IsPlanScrollable() =>
+            planScroll != null && planScroll.content != null && planScroll.viewport != null &&
+            planScroll.content.rect.height > planScroll.viewport.rect.height + 1f;
+
+        private float ReadPreservedScroll(bool preserve) =>
+            preserve && bodyShowingPlan && IsPlanScrollable() ? planScroll.verticalNormalizedPosition : 1f;
+
+        private void SetTransientBodyText(string message)
+        {
+            bodyShowingPlan = false;
+            if (body == null) return;
+            if (body.text != message)
+            {
+                body.text = message;
+                LayoutRebuilder.ForceRebuildLayoutImmediate(body.rectTransform);
+                if (planScroll != null)
+                {
+                    planScroll.StopMovement();
+                    planScroll.verticalNormalizedPosition = 1f;
+                }
+            }
         }
 
         private void SetPending(bool pending)
@@ -464,7 +518,7 @@ namespace MonsterTrain2Poju.Probe
             cardHover.Entries.Clear(); cardHover.Clear();
             HideGuidance();
             SetPending(false);
-            if (body != null) body.text = message;
+            SetTransientBodyText(message);
         }
 
         private static bool Ready(AllGameManagers managers)
@@ -514,7 +568,7 @@ namespace MonsterTrain2Poju.Probe
                 if (showingCardChoice)
                 {
                     showingCardChoice = false;
-                    body.text = "正在核对局面…";
+                    SetTransientBodyText("正在核对局面…");
                 }
             }
             // Selection previews may use the native loading/animation counter.
@@ -561,7 +615,7 @@ namespace MonsterTrain2Poju.Probe
                 if (showingCardChoice)
                 {
                     showingCardChoice = false;
-                    body.text = "正在核对局面…";
+                    SetTransientBodyText("正在核对局面…");
                 }
             }
             if (!inBattle && wasInBattle && ManualSession)
@@ -672,8 +726,9 @@ namespace MonsterTrain2Poju.Probe
                 session.Progressive is BattleAdvice progressive && !ReferenceEquals(displayed, progressive) &&
                 !captureNeeded && preparation == null && !selectionPending)
             {
-                bool preserveScroll = displayed != null && displayed.IsProgressive && displayed.RootKey == progressive.RootKey;
-                float scroll = preserveScroll ? planScroll.verticalNormalizedPosition : 1;
+                bool preserveScroll = bodyShowingPlan && displayed != null && displayed.IsProgressive &&
+                    displayed.RootKey == progressive.RootKey && IsPlanScrollable();
+                float scroll = ReadPreservedScroll(preserveScroll);
                 displayed = progressive; tentativeSteps = 0; pendingCardChoice = null; pendingCardChoiceVerb = null;
                 displayFrame = Time.frameCount;
                 displayedSearches = session.SearchCount;
@@ -683,6 +738,7 @@ namespace MonsterTrain2Poju.Probe
                     body.text = description;
                     LayoutRebuilder.ForceRebuildLayoutImmediate(body.rectTransform);
                 }
+                bodyShowingPlan = true;
                 if (!preserveScroll) planScroll.StopMovement();
                 planScroll.verticalNormalizedPosition = scroll;
                 SetPending(false);
@@ -695,10 +751,11 @@ namespace MonsterTrain2Poju.Probe
             if (publicationChecked && session.Current != null && !ReferenceEquals(displayed, session.Current))
             {
                 PublicationRootChecks++;
-                bool preserveScroll = displayed != null && session.SearchCount == displayedSearches &&
+                bool preserveScroll = bodyShowingPlan && displayed != null && session.SearchCount == displayedSearches &&
                     (session.Current.ReusedContinuation || session.Current.ReusedSelection || displayed.IsProgressive) &&
-                    (showFullPlan || displayed.Root.Spawn.Turn == session.Current.Root.Spawn.Turn);
-                float scroll = preserveScroll ? planScroll.verticalNormalizedPosition : 1;
+                    (showFullPlan || displayed.Root.Spawn.Turn == session.Current.Root.Spawn.Turn) &&
+                    IsPlanScrollable();
+                float scroll = ReadPreservedScroll(preserveScroll);
                 displayed = session.Current; tentativeSteps = 0; pendingCardChoice = null; pendingCardChoiceVerb = null; Published++;
                 if (displayed.ReusedSelection) SelectionReuses++;
                 displayFrame = Time.frameCount;
@@ -711,6 +768,7 @@ namespace MonsterTrain2Poju.Probe
                     // reading position after the suffix changes content height.
                     LayoutRebuilder.ForceRebuildLayoutImmediate(body.rectTransform);
                 }
+                bodyShowingPlan = true;
                 if (!preserveScroll) planScroll.StopMovement();
                 planScroll.verticalNormalizedPosition = scroll;
                 SetPending(false);
@@ -1186,7 +1244,7 @@ namespace MonsterTrain2Poju.Probe
                 choices.Add(AdvisorCardPresentation.Choice(options[index], options, position(index)));
             }
             string guidance = "选择 " + string.Join("、", choices);
-            if (body.text != guidance) body.text = guidance;
+            SetTransientBodyText(guidance);
             showingCardChoice = true;
             SetPending(true);
             return true;
@@ -1208,7 +1266,7 @@ namespace MonsterTrain2Poju.Probe
                 pendingMixChoice = input.MixChoice;
                 pendingSummonChoice = input.SummonChoice;
                 cardHover.Entries.Clear();
-                body.text = "正在核对局面…";
+                SetTransientBodyText("正在核对局面…");
                 SetPending(true);
                 return;
             }
@@ -1221,6 +1279,8 @@ namespace MonsterTrain2Poju.Probe
             }
             tentativeSteps++;
             body.text = DescribeAdvice(displayed, tentativeSteps);
+            bodyShowingPlan = true;
+            LayoutRebuilder.ForceRebuildLayoutImmediate(body.rectTransform);
             planScroll.StopMovement();
             planScroll.verticalNormalizedPosition = 1;
             SetPending(true);
