@@ -38,7 +38,7 @@ namespace MonsterTrain2Poju.Model
             if (OuterBossDefinitions.IsCaelTrial(unit.AssetKey) &&
                 !OuterBossDefinitions.CalibratedCaelTrial(unit, train.Context, source.BirthStats))
                 return Fail("Cael Titan Trial requires the original replacement, owner and calibrated Covenant birth.");
-            if (!TrueFinalBossCovenantModel.CalibratedOuterBossOwners(train.Context, unit.AssetKey))
+            if (!TrueFinalBossCovenantModel.CalibratedOuterBossOwners(train.Context, unit.AssetKey, source.BirthStats))
                 return Fail("Outer-boss Covenant owners require separate calibration.");
             var actorDefinition = new EnemyDefinition(unit, false, false, source.ExternalInteractions, false, source.BirthStats);
             string? statError = EnemySpawningModel.ValidateBirthStats(actorDefinition, train.Context);

@@ -1,5 +1,26 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
+if (args.Length == 2 && args[0] == "--corrupter-trial-rank-ten-only")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var deployment = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    var actor = deployment.Spawn.QueuedOuterBoss!.Actor;
+    var ids = actor.BirthStats!.CovenantIds;
+    bool Accepted(EnemyBirthStatAdjustment? stats) => TrueFinalBossCovenantModel.CalibratedOuterBossOwners(
+        deployment.Spawn.Train.Context, actor.Unit.AssetKey, stats);
+    if (!Accepted(actor.BirthStats) || Accepted(null) ||
+        Accepted(new EnemyBirthStatAdjustment(0, 3500, ids.Reverse().ToArray())) ||
+        Accepted(new EnemyBirthStatAdjustment(0, 3501, ids)) ||
+        Accepted(new EnemyBirthStatAdjustment(1, 3500, ids)))
+        throw new InvalidOperationException("Expected original rank-ten Corrupter birth stats and ordered sources.");
+    var result = BattleTurnModel.EndTurn(deployment);
+    if (!result.Supported) throw new InvalidOperationException(result.UnsupportedReason);
+    var boss = result.State!.Spawn.Train.Rooms.SelectMany(r => r.Units)
+        .Single(u => u.AssetKey == "Boss_Level8_Corrupter_TitanTrial");
+    if (boss.MaxHealth != 6300) throw new InvalidOperationException($"Unexpected boss health {boss.MaxHealth}");
+    Console.WriteLine("CORRUPTER-TRIAL-RANK-TEN PASS");
+    return;
+}
 if (args.Length is 2 or 3 && args[0] == "--improve-winning-turn-only")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

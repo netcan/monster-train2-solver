@@ -88,10 +88,19 @@ namespace MonsterTrain2Poju.Model
         internal static bool CalibratedOwners(CombatRelicState[] owners) => owners.Length > 0 &&
             owners.All(KnownOwner) && owners.Select(owner => owner.DataId).Distinct().Count() == owners.Length;
 
-        internal static bool CalibratedOuterBossOwners(CombatContext? context, string asset)
+        internal static bool CalibratedOuterBossOwners(CombatContext? context, string asset,
+            EnemyBirthStatAdjustment? stats = null)
         {
             CombatRelicState[] owners = context?.Relics?.Where(owner => owner.IsCovenant == true).ToArray()
                 ?? System.Array.Empty<CombatRelicState>();
+            if (asset == "Boss_Level8_Corrupter_TitanTrial" && owners.Length > 0)
+                return owners.Length == 10 && OrderedOwners(owners) && CalibratedOrdinaryWaveOwners(owners) &&
+                    owners[0].AssetKey == "Covenant01_StrongerEnemiesMoreCards" &&
+                    stats is { Attack: 0, Health: 3500 } && MatchesOrigins(context, stats) &&
+                    context!.Relics!.Where(r => r.EffectTypes.Contains("RelicEffectOnSpawnHeroSubstitution"))
+                        .ToArray() is [{ AssetKey: "Enemy_CorruptSeraph_ApplyStatuses_TitanTrial",
+                            DataId: "db574c54-f2fb-4c40-9489-32ddb85ad443", IsCovenant: false,
+                            EffectTypes: ["RelicEffectOnSpawnHeroSubstitution"] }];
             return CalibratedOuterBossOwners(owners, asset);
         }
 
