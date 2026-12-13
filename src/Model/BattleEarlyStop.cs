@@ -38,6 +38,9 @@ namespace MonsterTrain2Poju.Model
                     // conservatively decline the bound even on other actors.
                     if (action.Type is "AdjustPyreMaxHealth" or "SetHealth" or "SwapStats") return true;
                     if (action.Type is "HealTrain" or "HealTrainPerEmber") canHeal = true;
+                    // Non-negative direct Pyre damage (e.g. Vengeful Shards or
+                    // enemy unblocked Pyre hits) can only lower Pyre health.
+                    else if (action.Type == "Damage" && action.Target == "Pyre" && action.Value >= 0) return false;
                     // Unknown direct Pyre operations cannot justify a bound.
                     else if (action.Target == "Pyre") return true;
                 }

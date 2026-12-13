@@ -8350,6 +8350,13 @@ if (args.Length == 3 && args[0] == "--dotnet-worker-only")
     DotNetWorkerChecks.Run(fixture.RootElement, args[2]);
     return;
 }
+if (args.Length == 3 && args[0] == "--suffix-repair-only")
+{
+    using var boss = ModelJson.ReadFixture(args[1]);
+    using var loss = ModelJson.ReadFixture(args[2]);
+    EndgameSuffixRepairChecks.Run(boss.RootElement, loss.RootElement);
+    return;
+}
 if (args.Length == 2 && args[0] == "--battle-advice-only")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

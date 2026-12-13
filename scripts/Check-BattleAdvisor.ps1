@@ -22,6 +22,8 @@ try {
         dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --dotnet-worker-only tests/fixtures/advisor/presentation/full-battle-player-boss-search.mt2f $workerDll
         if ($LASTEXITCODE -ne 0) { throw 'Persistent .NET 8 worker check failed.' }
     }
+    dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --suffix-repair-only tests/fixtures/advisor/presentation/full-battle-player-boss-search.mt2f tests/fixtures/advisor/continuations/full-battle-player-cross-turn-scroll-search.mt2f
+    if ($LASTEXITCODE -ne 0) { throw 'Endgame suffix repair check failed.' }
     $cases = @(Get-ChildItem tests/fixtures -Recurse -File -Filter 'full-battle-advisor-*-search.mt2f')
     if ($cases.Count -ne 3) { throw 'Expected three curated natural advisor cases.' }
     foreach ($case in $cases) {

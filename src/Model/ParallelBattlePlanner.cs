@@ -53,10 +53,24 @@ namespace MonsterTrain2Poju.Model
             object incumbentGate = new object();
             double bestIncumbentScore = double.PositiveInfinity;
             double bestIncumbentPos = double.PositiveInfinity;
+            object repairGate = new object();
+            var claimedRepairs = count > 1 ? new HashSet<string>(StringComparer.Ordinal) : null;
+            int sharedBestWinPyre = 0;
+            bool ClaimRepair(string key) { lock (repairGate) return claimedRepairs!.Add(key); }
+            int GetBestWinPyre() => Volatile.Read(ref sharedBestWinPyre);
+            void ReportWinPyre(int pyre)
+            {
+                if (pyre <= 0) return;
+                int current;
+                while (pyre > (current = Volatile.Read(ref sharedBestWinPyre)))
+                    if (Interlocked.CompareExchange(ref sharedBestWinPyre, pyre, current) == current) break;
+            }
             Action<BattlePlanResult>? reportWin = onWinningIncumbent == null ? null : candidate =>
             {
                 if (candidate.Outcome != RoomOutcome.BattleWon || cancellationToken.IsCancellationRequested || earlyStop?.Reached == true)
                     return;
+                ReportWinPyre(candidate.State.Spawn.Train.Rooms.SelectMany(room => room.Units)
+                    .Where(unit => unit.IsPyre).Select(unit => unit.Health).FirstOrDefault());
                 double pos = BattlePlanner.PositionCost(candidate.State, candidate.Outcome);
                 lock (incumbentGate)
                 {
@@ -86,7 +100,12 @@ namespace MonsterTrain2Poju.Model
                             !options.UseTacticalSeed, options.AllowShorterHorizon, options.SearchToBattleEnd,
                             options.MaxSteps, earlyStop != null);
                         results[index] = ExploreTerminalRoutes(source, exactOptions, earlyStop, cancellationToken);
-                        if (results[index].Outcome == RoomOutcome.BattleWon) reportWin?.Invoke(results[index]);
+                        if (results[index].Outcome == RoomOutcome.BattleWon)
+                        {
+                            ReportWinPyre(results[index].State.Spawn.Train.Rooms.SelectMany(room => room.Units)
+                                .Where(unit => unit.IsPyre).Select(unit => unit.Health).FirstOrDefault());
+                            reportWin?.Invoke(results[index]);
+                        }
                         return;
                     }
 
@@ -205,7 +224,11 @@ namespace MonsterTrain2Poju.Model
                         includeSharedBaselines: index == 0, nonChampionDeploymentRooms: nonChampionRooms,
                         primaryPrioritizeChampion: primaryPrioritizeChampion,
                         beamPartitionIndex: beamPartIdx, beamPartitionStride: beamPartStride,
-                        skipPrimarySeed: skipPrimarySeed, onWinningIncumbent: reportWin);
+                        skipPrimarySeed: skipPrimarySeed, onWinningIncumbent: reportWin,
+                        allowSuffixRepair: true,
+                        claimSuffixRepair: count > 1 ? ClaimRepair : null,
+                        sharedBestWinPyre: count > 1 ? GetBestWinPyre : null,
+                        reportWinPyre: count > 1 ? ReportWinPyre : null);
                 }
                 catch (Exception error) { errors[index] = error; }
                 finally { thread.Priority = priority; }

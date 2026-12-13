@@ -180,7 +180,7 @@ namespace MonsterTrain2Poju.Probe
                         bool streamProgressive = wholeBattle && budgetMs >= 5000;
                         if (dotNetPlanner?.IsAvailable == true)
                         {
-                            var daemonOptions = new BattlePlannerOptions(SearchMaxNodes(budgetMs, searchWorkers), horizon, 8,
+                            var daemonOptions = new BattlePlannerOptions(DaemonSearchMaxNodes(budgetMs, searchWorkers), horizon, 8,
                                 timeLimit: TimeSpan.FromMilliseconds(budgetMs), preferredDeploymentRoom: floor,
                                 useTacticalSeed: tactical, allowShorterHorizon: true, searchToBattleEnd: wholeBattle,
                                 maxSteps: maxSteps, stopAtBestPyreHealth: stopAtBestPyreHealth);
@@ -395,6 +395,12 @@ namespace MonsterTrain2Poju.Probe
             int effectiveWorkers = Math.Max(2, Math.Min(8, workers));
             return effectiveWorkers <= 2 ? baseNodes : Math.Min(4096, (int)((long)baseNodes * effectiveWorkers / 2));
         }
+
+        // The out-of-process .NET 8 daemon runs 4-6x faster than Unity Mono;
+        // scale its node ceiling so longer 10s/30s budgets do not terminate
+        // prematurely on nodeLimit while wall-clock TimeLimit and earlyStop govern.
+        internal static int DaemonSearchMaxNodes(int budgetMs, int workers) =>
+            Math.Min(16384, SearchMaxNodes(budgetMs, workers) * 3);
 
         private void SetSearchTimeLimit(int value)
         {

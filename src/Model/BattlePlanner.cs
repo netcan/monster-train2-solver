@@ -158,14 +158,17 @@ namespace MonsterTrain2Poju.Model
             IReadOnlyList<int>? secondaryDeploymentRooms = null, bool includeSharedBaselines = true,
             IReadOnlyList<int>? nonChampionDeploymentRooms = null, bool primaryPrioritizeChampion = true,
             int beamPartitionIndex = 0, int beamPartitionStride = 1, bool skipPrimarySeed = false,
-            Action<BattlePlanResult>? onWinningIncumbent = null)
+            Action<BattlePlanResult>? onWinningIncumbent = null,
+            bool allowSuffixRepair = true, Func<string, bool>? claimSuffixRepair = null,
+            Func<int>? sharedBestWinPyre = null, Action<int>? reportWinPyre = null)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (stateKey == null) throw new ArgumentNullException(nameof(stateKey));
             options ??= new BattlePlannerOptions();
             var watch = Stopwatch.StartNew();
             timeLimitReached ??= () => watch.Elapsed >= options.TimeLimit;
-            if (options.StopAtBestPyreHealth && evaluate == null) earlyStop ??= BattleEarlyStop.Create(source, cancellationToken);
+            bool customEvaluate = evaluate != null;
+            if (options.StopAtBestPyreHealth && !customEvaluate) earlyStop ??= BattleEarlyStop.Create(source, cancellationToken);
             else earlyStop = null;
             evaluate ??= Evaluate;
             var workspace = new BattleSearchWorkspace(optimizeTransitions, cacheTrainValidation);
@@ -175,6 +178,19 @@ namespace MonsterTrain2Poju.Model
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var seedStates = new HashSet<string>(StringComparer.Ordinal);
             var seedTurn0States = new List<BattleTurnState>();
+            var repairAnchors = new List<(Node Anchor, int Priority, int Pyre)>();
+            var repairSeen = new HashSet<string>(StringComparer.Ordinal);
+            var repairMetrics = new List<BattleSearchMetrics>();
+            int repairAttempts = 0;
+            int repairNodesUsedTotal = 0;
+            TimeSpan repairTimeUsedTotal = TimeSpan.Zero;
+            const int maxRepairAttemptsPerWorker = 2;
+            int maxWorkerRepairNodes = Math.Min(256, Math.Max(48, options.MaxNodes / 3));
+            TimeSpan maxWorkerRepairTime = TimeSpan.FromMilliseconds(
+                Math.Min(2200, Math.Max(300, options.TimeLimit.TotalMilliseconds * 0.30)));
+            bool canSuffixRepair = allowSuffixRepair && options.SearchToBattleEnd && !customEvaluate &&
+                !source.Spawn.Looping && options.MaxSteps > 1 && options.MaxNodes >= 64;
+            int sourcePyre = PyreHealth(source);
             var unsupported = new List<UnsupportedActionAttempt>();
             var unsupportedKeys = new HashSet<string>(StringComparer.Ordinal);
             var root = new Node(source, RoomOutcome.Exchanged, Array.Empty<BattleSearchStep>(), 0, 0, Score(source, RoomOutcome.Exchanged));
@@ -182,6 +198,19 @@ namespace MonsterTrain2Poju.Model
             Node? completedPrefix = null;
             Node? best = null;
             double? policyBaselineScore = null;
+
+            static int PyreHealth(BattleTurnState state) => state.Spawn.Train.Rooms.SelectMany(room => room.Units)
+                .Where(unit => unit.IsPyre).Select(unit => unit.Health).FirstOrDefault();
+            static bool IsTerminalEndgame(BattleTurnState state) => !state.Spawn.Looping &&
+                state.Spawn.Phase >= state.Spawn.Waves.Count && state.Spawn.QueuedOuterBoss == null &&
+                state.Spawn.QueuedTrueFinalBoss == null;
+            static bool IsNearEndgame(BattleTurnState state) => !state.Spawn.Looping &&
+                state.Spawn.Phase + 1 >= state.Spawn.Waves.Count && state.Spawn.QueuedTrueFinalBoss == null;
+            int BestWinPyre()
+            {
+                int local = best?.Outcome == RoomOutcome.BattleWon ? PyreHealth(best.State) : 0;
+                return sharedBestWinPyre != null ? Math.Max(local, sharedBestWinPyre()) : local;
+            }
 
             bool Stop()
             {
@@ -216,15 +245,19 @@ namespace MonsterTrain2Poju.Model
                 if (node.Turns > fallback.Turns || node.Turns == fallback.Turns && Better(node, fallback)) fallback = node;
                 bool improvedBest = (Terminal(node) || node.Turns >= maxTurns) && (best == null || Better(node, best));
                 if (improvedBest) best = node;
+                if (improvedBest && node.Outcome == RoomOutcome.BattleWon) reportWinPyre?.Invoke(PyreHealth(node.State));
                 earlyStop?.Consider(node.State, node.Outcome);
                 if (improvedBest && node.Outcome == RoomOutcome.BattleWon && onWinningIncumbent != null &&
                     !cancellationToken.IsCancellationRequested && earlyStop?.Reached != true)
                 {
+                    BattleSearchMetrics incumbentMetrics = repairMetrics.Count == 0
+                        ? workspace.Metrics
+                        : BattleSearchMetrics.Sum(repairMetrics.Prepend(workspace.Metrics));
                     onWinningIncumbent(new BattlePlanResult(node.State, node.Outcome, node.Steps, node.Score, node.Turns,
                         nodes, duplicates, pruned, watch.Elapsed, timedOut: false, cancelled: false, nodeLimit: false,
                         actionLimit: actionLimit, completed: true, unsupported, policyBaselineScore: null,
                         requestedTurns: maxTurns, usedShorterHorizon: false, searchedToBattleEnd: options.SearchToBattleEnd,
-                        stepLimit: stepLimit, maxSteps: options.MaxSteps, searchMetrics: workspace.Metrics,
+                        stepLimit: stepLimit, maxSteps: options.MaxSteps, searchMetrics: incumbentMetrics,
                         stoppedEarly: false, pyreHealthUpperBound: earlyStop?.PyreHealthUpperBound,
                         beamExpandedNodes: beamNodes));
                 }
@@ -272,8 +305,158 @@ namespace MonsterTrain2Poju.Model
                 }
                 return baseline;
             }
+            void RecordRolloutAnchors(IReadOnlyList<Node> turnTrail, Node finalNode)
+            {
+                if (!canSuffixRepair || turnTrail.Count == 0 || earlyStop?.Reached == true || cancellationToken.IsCancellationRequested)
+                    return;
+                void AddAnchor(Node anchor, int priority)
+                {
+                    if (Terminal(anchor) || anchor.Actions != 0 || anchor.Turns <= 0 || anchor.Steps.Count >= options.MaxSteps) return;
+                    if (!IsNearEndgame(anchor.State)) return;
+                    int hp = PyreHealth(anchor.State);
+                    if (hp <= 0) return;
+                    repairAnchors.Add((anchor, priority, hp));
+                }
+                if (finalNode.Outcome is RoomOutcome.PlayerDefeated or RoomOutcome.Stalemate ||
+                    (!Terminal(finalNode) && IsTerminalEndgame(turnTrail[turnTrail.Count - 1].State)))
+                {
+                    AddAnchor(turnTrail[turnTrail.Count - 1], 0);
+                    if (turnTrail.Count >= 2) AddAnchor(turnTrail[turnTrail.Count - 2], 1);
+                }
+                else if (finalNode.Outcome == RoomOutcome.BattleWon)
+                {
+                    int finalPyre = PyreHealth(finalNode.State);
+                    if (finalPyre >= sourcePyre) return;
+                    for (int offset = 1; offset <= 2 && offset <= turnTrail.Count; offset++)
+                    {
+                        Node boundary = turnTrail[turnTrail.Count - offset];
+                        if (PyreHealth(boundary.State) > finalPyre)
+                        {
+                            AddAnchor(boundary, 1 + offset);
+                            break;
+                        }
+                    }
+                }
+            }
+            void TryRepairPendingAnchors()
+            {
+                if (!canSuffixRepair || repairAnchors.Count == 0 || repairAttempts >= maxRepairAttemptsPerWorker || Stop())
+                {
+                    repairAnchors.Clear();
+                    return;
+                }
+                var candidates = repairAnchors
+                    .OrderBy(item => item.Priority)
+                    .ThenByDescending(item => item.Pyre)
+                    .ThenByDescending(item => item.Anchor.Turns)
+                    .ToArray();
+                repairAnchors.Clear();
+
+                foreach (var (anchor, _, _) in candidates)
+                {
+                    if (Stop() || repairAttempts >= maxRepairAttemptsPerWorker) break;
+                    int remainingSteps = options.MaxSteps - anchor.Steps.Count;
+                    if (remainingSteps <= 0) continue;
+                    int remainingNodes = options.MaxNodes - nodes;
+                    int workerNodesLeft = maxWorkerRepairNodes - repairNodesUsedTotal;
+                    if (remainingNodes < 24 || workerNodesLeft < 24) break;
+                    TimeSpan remainingTime = options.TimeLimit - watch.Elapsed;
+                    TimeSpan workerTimeLeft = maxWorkerRepairTime - repairTimeUsedTotal;
+                    if (remainingTime < TimeSpan.FromMilliseconds(150) || workerTimeLeft < TimeSpan.FromMilliseconds(120)) break;
+
+                    BattleEarlyStop? boundCheck = BattleEarlyStop.Create(anchor.State, cancellationToken);
+                    int currentWinPyre = BestWinPyre();
+                    if (boundCheck != null && boundCheck.PyreHealthUpperBound <= currentWinPyre) continue;
+
+                    string anchorKey = stateKey(anchor.State);
+                    if (!repairSeen.Add(anchorKey)) continue;
+                    if (claimSuffixRepair != null && !claimSuffixRepair(anchorKey)) continue;
+
+                    repairAttempts++;
+                    bool needWin = currentWinPyre <= 0;
+                    int maxSliceNodes = needWin ? workerNodesLeft : Math.Min(workerNodesLeft, 128);
+                    int repairNodes = Math.Min(maxSliceNodes, Math.Max(24, remainingNodes - 12));
+                    TimeSpan maxSliceTime = needWin ? workerTimeLeft : TimeSpan.FromTicks(Math.Min(workerTimeLeft.Ticks, TimeSpan.FromMilliseconds(1200).Ticks));
+                    TimeSpan repairTime = TimeSpan.FromTicks(Math.Min(maxSliceTime.Ticks, remainingTime.Ticks / 2));
+                    if (repairTime < TimeSpan.FromMilliseconds(120)) break;
+
+                    BattleEarlyStop? anchorEarlyStop = options.StopAtBestPyreHealth ? boundCheck : null;
+                    bool trueEndgame = IsTerminalEndgame(anchor.State);
+                    var repairWatch = Stopwatch.StartNew();
+                    bool RepairDeadline() => StopTransitions() || repairWatch.Elapsed >= repairTime;
+
+                    void AdoptSuffix(BattleTurnState suffixState, RoomOutcome suffixOutcome, IReadOnlyList<BattleSearchStep> suffixSteps)
+                    {
+                        if (suffixSteps.Count == 0 || anchor.Steps.Count + suffixSteps.Count > options.MaxSteps) return;
+                        int addedTurns = suffixSteps.Count(step => step.IsEndTurn);
+                        int combinedActions = 0;
+                        for (int i = suffixSteps.Count - 1; i >= 0 && !suffixSteps[i].IsEndTurn; i--) combinedActions++;
+                        var combined = new Node(suffixState, suffixOutcome,
+                            anchor.Steps.Concat(suffixSteps).ToArray(),
+                            anchor.Turns + addedTurns, combinedActions, Score(suffixState, suffixOutcome));
+                        Consider(combined);
+                    }
+
+                    bool wonAnchor = false;
+                    int nodesUsed = 0;
+                    if (trueEndgame)
+                    {
+                        ExactBattleResult exact = ExactBattleSolver.MinimizeCore(anchor.State, null,
+                            new ExactBattleOptions(repairNodes, repairTime), cancellationToken,
+                            deadlineReached: RepairDeadline, maxSteps: remainingSteps,
+                            maxActionsPerTurn: options.MaxActionsPerTurn, earlyStop: anchorEarlyStop,
+                            useAdvisorOrdering: true, preferCompletedPrefixOnCutoff: false);
+                        nodesUsed += exact.ExpandedNodes;
+                        nodes += exact.ExpandedNodes;
+                        duplicates += exact.DuplicateStates;
+                        foreach (UnsupportedActionAttempt attempt in exact.UnsupportedAttempts) Unsupported(attempt);
+                        repairMetrics.Add(exact.SearchMetrics);
+                        if (exact.Outcome == RoomOutcome.BattleWon)
+                        {
+                            AdoptSuffix(exact.State, exact.Outcome, exact.Steps);
+                            wonAnchor = true;
+                        }
+                    }
+
+                    if (!wonAnchor && !Stop() && !RepairDeadline())
+                    {
+                        int beamRepairNodes = repairNodes - nodesUsed;
+                        TimeSpan beamRepairTime = repairTime - repairWatch.Elapsed;
+                        if (beamRepairNodes >= 24 && beamRepairTime >= TimeSpan.FromMilliseconds(120))
+                        {
+                            var miniOptions = new BattlePlannerOptions(beamRepairNodes, options.MaxTurns,
+                                Math.Min(options.BeamWidth, 6), options.MaxActionsPerTurn, beamRepairTime,
+                                options.PreferredDeploymentRoom, useTacticalSeed: true,
+                                allowShorterHorizon: true, searchToBattleEnd: true,
+                                maxSteps: remainingSteps, stopAtBestPyreHealth: options.StopAtBestPyreHealth);
+                            BattlePlanResult mini = PlanCore(anchor.State, stateKey, miniOptions, null,
+                                cancellationToken, optimizeTransitions, earlyStop: anchorEarlyStop,
+                                cacheTrainValidation: cacheTrainValidation, timeLimitReached: RepairDeadline,
+                                includeSharedBaselines: false, primaryPrioritizeChampion: primaryPrioritizeChampion,
+                                allowSuffixRepair: false);
+                            nodesUsed += mini.ExpandedNodes;
+                            nodes += mini.ExpandedNodes;
+                            duplicates += mini.DuplicateStates;
+                            pruned += mini.BeamPruned;
+                            beamNodes += mini.BeamExpandedNodes;
+                            foreach (UnsupportedActionAttempt attempt in mini.UnsupportedAttempts) Unsupported(attempt);
+                            repairMetrics.Add(mini.SearchMetrics);
+                            if (mini.Outcome == RoomOutcome.BattleWon ||
+                                (mini.Outcome == RoomOutcome.Exchanged && mini.TurnsCompleted > 0 &&
+                                 mini.Steps.Count > 0 && mini.Steps[mini.Steps.Count - 1].IsEndTurn))
+                                AdoptSuffix(mini.State, mini.Outcome, mini.Steps);
+                        }
+                    }
+                    repairNodesUsedTotal += nodesUsed;
+                    repairTimeUsedTotal += repairWatch.Elapsed;
+                }
+            }
+
             Node TacticalRollout(Node current, int room, bool prioritizeChampion = true)
             {
+                List<Node>? trail = canSuffixRepair ? new List<Node>() : null;
+                if (trail != null && !Terminal(current) && current.Actions == 0 && current.Turns > 0)
+                    trail.Add(current);
                 while (!Stop() && current.Turns < maxTurns && !Terminal(current) && CanExpand(current))
                 {
                     nodes++;
@@ -293,10 +476,12 @@ namespace MonsterTrain2Poju.Model
                         BattleEndTurnCandidate? ended = BestEndTurn(current.State);
                         if (ended == null) break;
                         current = Child(current, ended.Result.State!, ended.Result.Outcome, ended.Step);
+                        if (trail != null && !Terminal(current)) trail.Add(current);
                     }
                     if (current.Turns == 0) seedStates.Add(current.Turns + "|" + stateKey(current.State));
                     Consider(current);
                 }
+                if (trail != null) RecordRolloutAnchors(trail, current);
                 return current;
             }
 
@@ -310,6 +495,7 @@ namespace MonsterTrain2Poju.Model
             if (!skipPrimarySeed && options.UseTacticalSeed)
             {
                 Node tactical = root;
+                List<Node>? tacticalTrail = canSuffixRepair ? new List<Node>() : null;
                 while (!Stop() && tactical.Turns < maxTurns && !Terminal(tactical) && CanExpand(tactical))
                 {
                     nodes++;
@@ -334,6 +520,7 @@ namespace MonsterTrain2Poju.Model
                         BattleEndTurnCandidate? ended = BestEndTurn(tactical.State);
                         if (ended == null) break;
                         tactical = Child(tactical, ended.Result.State!, ended.Result.Outcome, ended.Step);
+                        if (tacticalTrail != null && !Terminal(tactical)) tacticalTrail.Add(tactical);
                     }
                     Consider(tactical);
                     // Keep a complete forecast whose first action deploys the
@@ -351,6 +538,7 @@ namespace MonsterTrain2Poju.Model
                         Rollout(tactical, options.AllowShorterHorizon ? 1 : maxTurns,
                             finishFirstTurn: options.AllowShorterHorizon);
                 }
+                if (tacticalTrail != null) RecordRolloutAnchors(tacticalTrail, tactical);
                 // A winning seed remains an incumbent; use the remaining budget
                 // to seek a win that preserves more Pyre health.
             }
@@ -393,6 +581,7 @@ namespace MonsterTrain2Poju.Model
             // re-walking identical cached choices on that same floor.
             bool runStrengthSeed = !skipPrimarySeed && (!options.UseTacticalSeed || usedBossTargetAlternate);
             Node strength = root;
+            List<Node>? strengthTrail = runStrengthSeed && canSuffixRepair ? new List<Node>() : null;
             bool adaptDeployment = !options.UseTacticalSeed && options.AllowShorterHorizon && options.PreferredDeploymentRoom == 2;
             // The interactive default can improve its opening preference.
             // Explicit other-floor and strict-horizon seeds retain theirs.
@@ -430,6 +619,7 @@ namespace MonsterTrain2Poju.Model
                     BattleEndTurnCandidate? ended = BestEndTurn(strength.State);
                     if (ended == null) break;
                     strength = Child(strength, ended.Result.State!, ended.Result.Outcome, ended.Step);
+                    if (strengthTrail != null && !Terminal(strength)) strengthTrail.Add(strength);
                     Consider(strength);
                     // Retain the seed's complete current-turn card sequence
                     // even if its later card choices exhaust the shared budget.
@@ -483,6 +673,7 @@ namespace MonsterTrain2Poju.Model
                                 if (alternateForecast.Turns == forecast.Turns && Better(alternateForecast, forecast))
                                 {
                                     strength = alternate; strengthRoom = room; forecast = alternateForecast;
+                                    if (strengthTrail != null) { strengthTrail.Clear(); if (!Terminal(strength)) strengthTrail.Add(strength); }
                                     // Keep the first complete improvement and
                                     // spend the rest on its requested horizon.
                                     break;
@@ -497,6 +688,7 @@ namespace MonsterTrain2Poju.Model
                     }
                 }
             }
+            if (strengthTrail != null) RecordRolloutAnchors(strengthTrail, strength);
 
             // A later turn can spend its entire soft budget choosing cards.
             // If no complete forecast exists yet, finish that chosen prefix
@@ -513,6 +705,7 @@ namespace MonsterTrain2Poju.Model
             void SeedOpeningRoom(int room, bool prioritizeChampion)
             {
                 Node alternate = root;
+                List<Node>? seedTrail = canSuffixRepair ? new List<Node>() : null;
                 while (!Stop() && alternate.Turns < maxTurns && !Terminal(alternate) && CanExpand(alternate))
                 {
                     nodes++;
@@ -532,10 +725,12 @@ namespace MonsterTrain2Poju.Model
                         BattleEndTurnCandidate? ended = BestEndTurn(alternate.State);
                         if (ended == null) break;
                         alternate = Child(alternate, ended.Result.State!, ended.Result.Outcome, ended.Step);
+                        if (seedTrail != null && !Terminal(alternate)) seedTrail.Add(alternate);
                     }
                     if (alternate.Turns == 0) seedTurn0States.Add(alternate.State);
                     Consider(alternate);
                 }
+                if (seedTrail != null) RecordRolloutAnchors(seedTrail, alternate);
             }
             if (secondaryDeploymentRooms != null)
                 foreach (int room in secondaryDeploymentRooms)
@@ -583,6 +778,10 @@ namespace MonsterTrain2Poju.Model
                 }
                 if (policy.Turns >= maxTurns || Terminal(policy)) policyBaselineScore = policy.Score;
             }
+
+            // Repair promising late-battle/endgame seed turn boundaries before
+            // committing the remaining budget to shallow root Beam expansion.
+            TryRepairPendingAnchors();
 
             var frontier = new List<Node> { root };
             if (!Stop())
@@ -640,6 +839,7 @@ namespace MonsterTrain2Poju.Model
                                     room.Units.Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && unit.Health > 0))
                                 ? first.RoomIndex : rolloutRoom;
                             TacticalRollout(child, childRoom, primaryPrioritizeChampion);
+                            TryRepairPendingAnchors();
                             break;
                         }
                     }
@@ -671,10 +871,13 @@ namespace MonsterTrain2Poju.Model
                 (timedOut || nodeLimit || stepLimit) && (best == null || options.SearchToBattleEnd &&
                     best.Outcome is RoomOutcome.PlayerDefeated or RoomOutcome.Stalemate);
             Node selected = shorter ? completedPrefix! : best ?? fallback;
+            BattleSearchMetrics finalMetrics = repairMetrics.Count == 0
+                ? workspace.Metrics
+                : BattleSearchMetrics.Sum(repairMetrics.Prepend(workspace.Metrics));
             return new BattlePlanResult(selected.State, selected.Outcome, selected.Steps, selected.Score, selected.Turns,
                 nodes, duplicates, pruned, watch.Elapsed, timedOut, cancelled, nodeLimit, actionLimit, best != null && !shorter,
                 unsupported, shorter ? null : policyBaselineScore,
-                maxTurns, shorter, options.SearchToBattleEnd, stepLimit, options.MaxSteps, searchMetrics: workspace.Metrics,
+                maxTurns, shorter, options.SearchToBattleEnd, stepLimit, options.MaxSteps, searchMetrics: finalMetrics,
                 stoppedEarly: earlyStop?.Reached == true, pyreHealthUpperBound: earlyStop?.PyreHealthUpperBound,
                 beamExpandedNodes: beamNodes);
         }

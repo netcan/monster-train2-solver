@@ -2507,3 +2507,38 @@ Release 编译 0 错误 0 警告。
 `d35282a6...18`），配置文件哈希未变（`f5269714...2f`，保持 `SearchWorkers = 6`），回执
 `BepInEx/PojuBackups/DotNet8PersistentWorker-20261213-112312/installation.json`。
 未跑 Mac 构建与全量千归档回归。
+
+## 终局尾部修复搜索与契约 5+ 薪火早停恢复 · 0.2.449 · 2026-12-13
+
+实机 3 环肉团契约 10 第 1 回合快照（`snapshot-20261213-035955-505-manual-g1.json`）在 6 核
+`.NET 8` 下 10s/30s 仍停在“仅预测 7 回合”，定位出三个通用算法瓶颈并彻底修复：
+（1）在 `BattlePlanner.PlanCore` 与 `ParallelBattlePlanner` 新增 **终局尾部修复（Endgame Suffix Repair）**，
+对临近/已达全部波次终局（`Phase + 1 >= Waves.Count && QueuedTrueFinalBoss == null`）的深层回合边界锚点，
+在单线程累计受控子预算（≤30% 时间且 ≤2.2s、≤256 节点）与跨线程去重下调用 `ExactBattleSolver.MinimizeCore` /
+受限 mini-Beam 局部修复后缀，搜出胜局直接拼接并渐进上屏；
+（2）在 `BattleEarlyStop` 允许非负直接薪火伤害（如契约 5+ `复仇碎片` `Damage -> Pyre`）保留薪火上界，恢复所有契约 5+ 对局的满血提前停搜；
+（3）在 `BattleAdvisorOverlay` 为 `.NET 8` 守护进程新增 `DaemonSearchMaxNodes`（保留原有 `SearchMaxNodes` 供 Mono 与回归探针不变）。详见 [endgame-suffix-repair.md](endgame-suffix-repair.md)。
+
+实机 3 份契约 10 F9 快照 6 核 10s 前后对比（全通过独立完整状态/RNG 重放）：
+肉团第 1 回合 `035955` 从 30s 未出胜（7 回合部分）→ **`2.81s` `BattleWon 41 → 41`（`early=True`）**；
+肉团第 0 回合 `012915` 从 10s `41 → 40` → **`3.10s` `BattleWon 41 → 41`（`early=True`）**；
+乞求者第 0 回合 `123437` 从 30s 未出胜（6 回合部分）→ **`4.20s` `BattleWon 32 → 32`（`early=True`）**。
+离线回归 `Check-BattleAdvisor`（含新增 `SUFFIX-REPAIR PASS` 与 `DOTNET-WORKER PASS`）、`EARLY-STOP PASS`、
+`Check-BattlePlanner`、`Check-OrdinaryAdvice` 与 `Check-DefaultAdvice`（`Keys,Native,FragileStrategy,FragileNative,Targets`）全部通过。
+
+聚焦原生验收（worker3 实测 `0.2.449.0` Unity Mono ↔ `.NET 8.0.29` 零降级通信）：profile
+`.probe-runs/full-battle-units-spells-and-junk-20261213-123632-a758c9e5`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+四项失败计数全 0、`elapsedSeconds=75.76`、Trace SHA-256
+`5e20c8724b5b523f9cd51f8460cb47c0481038c5245556bd6321b4eeca0e2171`；
+`PLAYER-ADVISOR-PASS version=0.2.449.0 publications=26`、`PLAYER-GUIDANCE-PASS`、
+`PLAYER-PRESENTATION-PASS`、`NATIVE-BRANCH-CARD-MASK-CAPTURE PASS (853 contexts)`，
+日志实证零降级、3 次搜索全部 `stoppedEarly=True pyreHealthBound=80`（预热后 `791.0ms`、`verifyMs=54.5ms`），
+全部 23 步后续走 `verified-continuation`，退出后零孤儿进程。
+
+安装：2026-12-13 12:38:19（游戏未运行）备份 `0.2.448` 并安装 `0.2.449.0` 插件三 DLL 至
+`BepInEx/plugins/PojuAdvisor/`、6 个 `.NET 8` 守护进程文件至 `BepInEx/PojuAdvisor/worker/`
+（逐字节 SHA-256 校验一致，Advisor `cd79c237...03`、双边 Model `002cc5d3...15`、PojuPlannerWorker.exe
+`d836d25e...64`），配置文件哈希未变（`023c4a57...82`），回执
+`BepInEx/PojuBackups/EndgameSuffixRepair-20261213-123819/installation.json`。
+未跑 Mac 构建与全量千归档回归。
