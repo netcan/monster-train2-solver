@@ -2684,3 +2684,33 @@ O(1) 精确续算快路径 + `.NET 8` 守护进程续算卸载，在保持完整
 `4bd59d18...e6`、PojuPlannerWorker.exe `7ec8da03...b8`），配置文件哈希未变（`a992a8c2...34`），回执
 `BepInEx/PojuBackups/ScrollResetAndScrollbar-20261213-204038/installation.json`。
 未跑 Mac 构建与全量千归档回归。
+
+## 开局刷怪试炼 `Enemy_SpawnSpikeRocksT2` 原生标定 · 0.2.454 · 2026-12-13
+
+针对 `0.2.453` 实机 Ring 4（`Level4BattleHunterAttackers`）F9 快照 `g1` 触发的
+`Uncalibrated opening-spawn relic Enemy_SpawnSpikeRocksT2 (ddd058f2-9398-4e62-9636-ceed1c0bb419)` 完成标定与验证：
+（1）在 `RelicOpeningSpawnModel.Validate` 接入 `Enemy_SpawnSpikeRocksT2`（3 条顺序 `RelicEffectSpawnUnitStartOfCombat`，
+在 3/2/1 层各刷 1 只 `SpikyRockT2_BasicNonAttack` `844535d7-b067-489d-8715-1c0aea2b43f8`），复用既有
+`HeroUnitBirthModel` 与 `EnemySpawningModel.ValidateBirthStats`，保持 `Enemy_SpawnHordeT1`、`SpawnRandomMorsels`
+与未知开局遗物的严格校验不变；
+（2）在 `OriginalOpeningMorselsScenario`、`FullBattleTrace`、`Run-FullBattleProbe.ps1`、`OpeningForsakenTrialChecks`
+与 `ModelChecks` 接入 `-OriginalOpeningSpikeRocksTrial` / `--original-opening-spikerocks-only` 真实原生标定与 11 项负向控制校验；
+（3）针对实机 Ring 4 F9 快照离线复演：`First EndTurn` 在 3/2/1 层正确刷出 `SpikyRockT2_BasicNonAttack(0/100, immobile:1, spikes:4)`，
+6 worker 整场搜索 `2269 ms` 找到 49 → 49 无伤胜局（7 回合 43 步，完整复演通过）。
+
+聚焦原生验收（worker3 实测不变原生 `Enemy_SpawnSpikeRocksT2` 试炼 + Covenant 10）：profile
+`.probe-runs/full-battle-units-and-junk-20261213-205832-78e82a67`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`TerminalEffectsSettled=true`、`OriginalFilesUnchanged=true`、
+四项失败计数全 0、`NativeSeconds=61.38`、Trace SHA-256
+`b307ea039be8f39983f9029420bd3048e1d53b4518350cce8ab1124ce6a7dcf4`；
+`OPENING-SPIKEROCKS-NATIVE PASS`（3 层顺序出生、11 项负向控制、16 路并发不可变复演、11 次刷怪与 7 次回合结束全状态/RNG 0 差异）。
+
+离线回归：`--original-opening-forsaken-only`、`--live-forsaken-only`、`--original-opening-morsels-only` 与
+`Check-BattleAdvisor`（含 `PREVIEW-CONTINUATION PASS`、`DOTNET-WORKER PASS`、`SUFFIX-REPAIR PASS` 及 3 组自然原生对）全绿。
+
+安装：2026-12-13 21:02:03（游戏未运行）备份 `0.2.453` 并安装 `0.2.454.0` 插件三 DLL 至
+`BepInEx/plugins/PojuAdvisor/`、6 个 `.NET 8` 守护进程文件至 `BepInEx/PojuAdvisor/worker/`
+（逐字节 SHA-256 校验一致，Advisor `9b642d43...39`、双边 Model `5266ed7f...64`、FixtureArchive
+`71aee3fd...48`、PojuPlannerWorker.exe `80674ea8...ee`），配置文件哈希未变（`07062daa...b1`），回执
+`BepInEx/PojuBackups/SpikeRocksT2Trial-20261213-210201/installation.json`。
+未跑 Mac 构建与全量千归档回归。

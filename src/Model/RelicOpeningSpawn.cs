@@ -19,6 +19,8 @@ namespace MonsterTrain2Poju.Model
         internal const string MinerId = "854f3636-2b50-45eb-80af-cef27a99d8d6";
         internal const string HordeDataId = "405b6d86-77fe-4943-94a6-3c4bdd48a27a";
         internal const string ForsakenId = "d40f719a-49b6-40ec-9550-787a839a4aa8";
+        internal const string SpikeRocksT2DataId = "ddd058f2-9398-4e62-9636-ceed1c0bb419";
+        internal const string SpikyRockT2Id = "844535d7-b067-489d-8715-1c0aea2b43f8";
         internal static bool Test(int roomIndex, int roomCount) => roomIndex >= 0 && roomIndex < roomCount;
         internal static string? Validate(CombatRelicState owner, RelicResourceEffect effect)
         {
@@ -33,6 +35,17 @@ namespace MonsterTrain2Poju.Model
                         unit.HeroDefinition?.Unit.AssetKey == unit.Unit.AssetKey && unit.HeroDefinition.Unit.Team == CombatTeam.Enemy &&
                         unit.HeroDefinition.ExternalInteractions.Count == 0)
                     ? null : "Missing or changed original Forsaken trial opening-spawn definition.";
+            if (owner.DataId == SpikeRocksT2DataId && owner.AssetKey == "Enemy_SpawnSpikeRocksT2")
+                return owner.IsCovenant == false && owner.DisallowedInPlacementPhase == true &&
+                    owner.EffectTypes.SequenceEqual(Enumerable.Repeat(Effect, 3)) && effect.EffectIndex >= 0 && effect.EffectIndex < 3 &&
+                    effect.ParamInt == 2 - effect.EffectIndex && effect.ParamInt2 == 0 && effect.Amount == 0 &&
+                    !effect.CanApplyInPreviewMode && effect.Conditions.Count == 0 && effect.RequiredMutatorId == null &&
+                    effect.OpeningSpawn?.Team == "Heroes" && effect.OpeningSpawn.Units.Count == 1 &&
+                    effect.OpeningSpawn.Units.All(unit => unit.CharacterId == SpikyRockT2Id && unit.Unit.AssetKey == "SpikyRockT2_BasicNonAttack" &&
+                        unit.Unit.Team == CombatTeam.Enemy && unit.Fallback == null && unit.ExternalInteractions.Count == 0 &&
+                        unit.HeroDefinition?.Unit.AssetKey == unit.Unit.AssetKey && unit.HeroDefinition.Unit.Team == CombatTeam.Enemy &&
+                        unit.HeroDefinition.ExternalInteractions.Count == 0)
+                    ? null : "Missing or changed original SpikeRocksT2 trial opening-spawn definition.";
             if (owner.DataId == DataId && owner.AssetKey == AssetKey)
                 return owner.IsCovenant == false &&
                 owner.DisallowedInPlacementPhase == true && owner.EffectTypes.SequenceEqual(Enumerable.Repeat(Effect, 3)) &&

@@ -1,4 +1,4 @@
-#requires -Version 7.4
+﻿#requires -Version 7.4
 [CmdletBinding()]
 param(
     [ValidateSet('no-cards', 'steward-once', 'units-and-junk', 'units-spells-and-junk')]
@@ -891,6 +891,7 @@ param(
     [switch] $OriginalDecayDeathRelic,
     [switch] $OriginalOpeningMorselsRelic,
     [switch] $OriginalOpeningForsakenTrial,
+    [switch] $OriginalOpeningSpikeRocksTrial,
     [switch] $CardBackedFeeding,
     [switch] $ForcedFeeding,
     [switch] $OriginalSourceBackedFeeding,
@@ -2846,6 +2847,7 @@ if ($ForcedFeeding) { $CardBackedFeeding = $true }
 if ($CardBackedFeeding) { $OriginalOpeningMorselsRelic = $true }
 if ($OriginalOpeningMorselsRelic) { $BranchCardMasks = $true; $PhysicalSpawnPoints = $true; $Policy = 'units-and-junk' }
 if ($OriginalOpeningForsakenTrial) { $BranchCardMasks = $true; $PhysicalSpawnPoints = $true; $Policy = 'units-and-junk' }
+if ($OriginalOpeningSpikeRocksTrial) { $BranchCardMasks = $true; $PhysicalSpawnPoints = $true; $Policy = 'units-and-junk' }
 if ($OriginalOpeningDeckSpawnRelic) { $BranchCardMasks = $true; $PhysicalSpawnPoints = $true; $Policy = 'units-and-junk' }
 if ($OriginalUnitPhaseUpgradeRelics) { $BranchCardMasks = $true; $Policy = 'units-spells-and-junk' }
 if ($OriginalSoloUnitUpgradeRelic) { $BranchCardMasks = $true; $Policy = 'units-spells-and-junk' }
@@ -4627,6 +4629,7 @@ if ($OriginalBoneDogRelic) { $environment['MT2_PROBE_MODIFIERS'] = 'original-bon
 if ($OriginalDecayDeathRelic) { $environment['MT2_PROBE_MODIFIERS'] = 'original-decay-death' }
 if ($OriginalOpeningMorselsRelic) { $environment['MT2_PROBE_MODIFIERS'] = 'original-opening-morsels' }
 if ($OriginalOpeningForsakenTrial) { $environment['MT2_PROBE_MODIFIERS'] = 'original-opening-forsaken-trial' }
+if ($OriginalOpeningSpikeRocksTrial) { $environment['MT2_PROBE_MODIFIERS'] = 'original-opening-spikerocks-trial' }
 if ($CardBackedFeeding) { $environment['MT2_PROBE_FOOD_CARDS'] = '1' }
 if ($ForcedFeeding) { $environment['MT2_PROBE_FORCED_FEEDING'] = '1' }
 if ($ShroudSpikeFeeding) { $environment['MT2_PROBE_SHROUD_SPIKE'] = '1' }
@@ -9015,6 +9018,13 @@ if ($OriginalOpeningForsakenTrial -and (-not $trace.OriginalOpeningForsakenTrial
     -not $trace.NativeWon -or -not $trace.TerminalEffectsSettled -or
     @($trace.RelicOpeningMorselApplications).Count -ne 2)) {
     throw 'Original Forsaken trial needs both unchanged ordered enemy-spawn effects and a settled native win.'
+}
+if ($OriginalOpeningSpikeRocksTrial -and (-not $trace.OriginalOpeningSpikeRocksTrial -or
+    -not $trace.NativeWon -or -not $trace.TerminalEffectsSettled -or
+    $trace.OriginalOpeningMorselsCaptureFailures -ne 0 -or $trace.OriginalOpeningMorselsMismatches -ne 0 -or
+    $trace.OriginalOpeningMorselsUnsupported -ne 0 -or $trace.OriginalOpeningMorselsPending -ne 0 -or
+    @($trace.RelicOpeningMorselApplications).Count -ne 3)) {
+    throw 'Original SpikeRocksT2 trial needs all three unchanged ordered enemy-spawn effects and a settled native win.'
 }
 if ($OriginalOpeningMorselsRelic -and ($trace.Schema -ne 243 -or -not $trace.OriginalOpeningMorselsPrepared -or
     -not $trace.NativeWon -or -not $trace.TerminalEffectsSettled -or

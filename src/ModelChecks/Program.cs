@@ -4472,10 +4472,11 @@ if (args.Length == 3 && args[0] == "--project-live-forsaken")
     OpeningForsakenTrialChecks.ProjectLive(args[1], args[2]);
     return;
 }
-if (args.Length == 2 && args[0] is "--original-opening-forsaken-only" or "--live-forsaken-only")
+if (args.Length == 2 && args[0] is "--original-opening-forsaken-only" or "--original-opening-spikerocks-only" or "--live-forsaken-only")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);
     if (args[0] == "--original-opening-forsaken-only") OpeningForsakenTrialChecks.Native(fixture.RootElement);
+    else if (args[0] == "--original-opening-spikerocks-only") OpeningForsakenTrialChecks.NativeSpikeRocks(fixture.RootElement);
     else OpeningForsakenTrialChecks.Live(fixture.RootElement);
     return;
 }

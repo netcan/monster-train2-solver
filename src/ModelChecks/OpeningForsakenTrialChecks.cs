@@ -57,6 +57,60 @@ internal static class OpeningForsakenTrialChecks
         Console.WriteLine("OPENING-FORSAKEN-NATIVE PASS: original trial, ordered 4 top/5 middle enemies, Covenant10, merchant, full state/RNG, 16 immutable branches, native terminal win.");
     }
 
+    internal static void NativeSpikeRocks(FixtureValue fixture)
+    {
+        Require(fixture.GetProperty("OriginalOpeningSpikeRocksTrial").GetBoolean() &&
+            fixture.GetProperty("NativeWon").GetBoolean() && fixture.GetProperty("TerminalEffectsSettled").GetBoolean(),
+            "Missing settled original SpikeRocksT2 trial witness.");
+        foreach (string counter in new[] { "CaptureFailures", "Mismatches", "Unsupported", "Pending", "OriginalOpeningMorselsCaptureFailures",
+            "OriginalOpeningMorselsMismatches", "OriginalOpeningMorselsUnsupported", "OriginalOpeningMorselsPending" })
+            Require(fixture.GetProperty(counter).GetInt32() == 0, "Nonzero " + counter);
+        var applications = fixture.GetProperty("RelicOpeningMorselApplications").EnumerateArray().ToArray();
+        Require(applications.Length == 3, "Missing all three native SpikeRocksT2 enemy-spawn effects.");
+        for (int index = 0; index < applications.Length; index++)
+        {
+            FixtureValue row = applications[index];
+            Require(row.GetProperty("EffectIndex").GetInt32() == index && row.GetProperty("Completed").GetBoolean() &&
+                row.GetProperty("Notifications").GetInt32() == 0, "Wrong native SpikeRocksT2 effect order/completion/notification.");
+            TrainCombatState before = row.GetProperty("Before").Deserialize<TrainCombatState>()!;
+            TrainCombatState actual = row.GetProperty("Actual").Deserialize<TrainCombatState>()!;
+            CombatRelicState owner = before.Context!.Relics!.Single(relic => relic.DataId == RelicOpeningSpawnModel.SpikeRocksT2DataId);
+            Require(RelicModel.Validate(before.Context.Relics) == null && before.Context.Relics.Count(relic => relic.IsCovenant == true) == 10,
+                "Missing original SpikeRocksT2 trial/Covenant composition.");
+            string parent = JsonSerializer.Serialize(before, ModelJson.Options);
+            void Replay()
+            {
+                TrainCombatResult result = RelicOpeningSpawnModel.Apply(before, owner.DataId, index);
+                Require(result.Supported, result.UnsupportedReason ?? "SpikeRocksT2 opening spawn unsupported.");
+                Equal(result.State, actual, "native SpikeRocksT2 opening full state and RNG");
+            }
+            Replay(); Parallel.For(0, 16, _ => Replay());
+            Require(parent == JsonSerializer.Serialize(before, ModelJson.Options), "SpikeRocksT2 opening birth mutated native parent.");
+            CombatUnit[] born = actual.Rooms.SelectMany(room => room.Units).Where(unit =>
+                !before.Rooms.SelectMany(room => room.Units).Any(previous => previous.Id == unit.Id)).ToArray();
+            Require(born.Length == 1 && born[0].Team == CombatTeam.Enemy &&
+                born[0].AssetKey == "SpikyRockT2_BasicNonAttack" && born[0].SpawnerCardId == 0 &&
+                born[0].Status("cardless") == null && born[0].Status("immobile")?.Stacks == 1 &&
+                born[0].Status("spikes")?.Stacks == 4 &&
+                actual.Rooms.Single(room => room.RoomIndex == 2 - index).Units.Any(unit => unit.Id == born[0].Id),
+                "Wrong SpikeRocksT2 team, floor, immobile/spikes status or cardless lifecycle.");
+            Equal(before.Context.CardRegistry, actual.Context!.CardRegistry, "Opening SpikeRocksT2 birth must not allocate fallback cards");
+            if (index == 0) Guards(before, owner);
+        }
+        var tests = fixture.GetProperty("RelicOpeningMorselTests").EnumerateArray().ToArray();
+        Require(tests.Length == 5 && tests.Count(row => row.GetProperty("Returned").GetBoolean()) == 3,
+            "Missing three original positive and two isolated native invalid-room controls.");
+        foreach (FixtureValue row in tests)
+        {
+            Require(RelicOpeningSpawnModel.Test(row.GetProperty("RoomIndex").GetInt32(), row.GetProperty("RoomCount").GetInt32()) ==
+                row.GetProperty("Returned").GetBoolean(), "Native opening Test differs.");
+            Equal(row.GetProperty("Before").Deserialize<TrainCombatState>(), row.GetProperty("Actual").Deserialize<TrainCombatState>(), "Read-only native Test");
+        }
+        EnemySpawningChecks.Native(fixture);
+        BattleTurnChecks.Native(fixture);
+        Console.WriteLine("OPENING-SPIKEROCKS-NATIVE PASS: original trial, ordered floors 2/1/0 SpikyRockT2 (immobile+spikes4), Covenant10, full state/RNG, 16 immutable branches, native terminal win.");
+    }
+
     private static void Guards(TrainCombatState before, CombatRelicState owner)
     {
         var mutations = new List<Action<JsonNode>> {

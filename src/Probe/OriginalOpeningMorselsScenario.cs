@@ -14,9 +14,12 @@ namespace MonsterTrain2Poju.Probe
     internal static class OriginalOpeningMorselsScenario
     {
         internal const string Name = "original-opening-morsels";
-        internal static bool EnemyTrial => Environment.GetEnvironmentVariable("MT2_PROBE_MODIFIERS") == "original-opening-forsaken-trial";
+        internal static bool ForsakenTrial => Environment.GetEnvironmentVariable("MT2_PROBE_MODIFIERS") == "original-opening-forsaken-trial";
+        internal static bool SpikeRocksTrial => Environment.GetEnvironmentVariable("MT2_PROBE_MODIFIERS") == "original-opening-spikerocks-trial";
+        internal static bool EnemyTrial => ForsakenTrial || SpikeRocksTrial;
         internal static bool Enabled => EnemyTrial || Environment.GetEnvironmentVariable("MT2_PROBE_MODIFIERS") == Name;
-        private static string OwnerId => EnemyTrial ? RelicOpeningSpawnModel.HordeDataId : RelicOpeningSpawnModel.DataId;
+        private static string OwnerId => ForsakenTrial ? RelicOpeningSpawnModel.HordeDataId :
+            SpikeRocksTrial ? RelicOpeningSpawnModel.SpikeRocksT2DataId : RelicOpeningSpawnModel.DataId;
         internal static bool FoodCardsMode => Environment.GetEnvironmentVariable("MT2_PROBE_FOOD_CARDS") == "1";
         internal static bool Acquired { get; private set; }
         internal static bool Prepared { get; private set; }
@@ -125,7 +128,7 @@ namespace MonsterTrain2Poju.Probe
                 save.SetTrialEnabled(true);
                 save.AddRelic(data.FindCollectableRelicData("ffcb6931-e45e-4e27-bacf-4c649779c2be")!);
                 Acquired = true;
-                log.LogInfo("ORIGINAL-OPENING-FORSAKEN acquired native trial=" + trial.name);
+                log.LogInfo((SpikeRocksTrial ? "ORIGINAL-OPENING-SPIKEROCKS" : "ORIGINAL-OPENING-FORSAKEN") + " acquired native trial=" + trial.name);
                 return;
             }
             CollectableRelicData owner = data.GetAllCollectableRelicData().Single(item => item.GetID() == OwnerId);
