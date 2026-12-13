@@ -156,7 +156,9 @@ namespace MonsterTrain2Poju.Model
             CancellationToken cancellationToken, bool optimizeTransitions, BattleEarlyStop? earlyStop = null,
             bool cacheTrainValidation = true, Func<bool>? timeLimitReached = null, bool tryBossTargetAlternate = false,
             IReadOnlyList<int>? secondaryDeploymentRooms = null, bool includeSharedBaselines = true,
-            IReadOnlyList<int>? nonChampionDeploymentRooms = null)
+            IReadOnlyList<int>? nonChampionDeploymentRooms = null, bool primaryPrioritizeChampion = true,
+            int beamPartitionIndex = 0, int beamPartitionStride = 1, bool skipPrimarySeed = false,
+            Action<BattlePlanResult>? onWinningIncumbent = null)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (stateKey == null) throw new ArgumentNullException(nameof(stateKey));
@@ -212,8 +214,20 @@ namespace MonsterTrain2Poju.Model
             void Consider(Node node)
             {
                 if (node.Turns > fallback.Turns || node.Turns == fallback.Turns && Better(node, fallback)) fallback = node;
-                if ((Terminal(node) || node.Turns >= maxTurns) && (best == null || Better(node, best))) best = node;
+                bool improvedBest = (Terminal(node) || node.Turns >= maxTurns) && (best == null || Better(node, best));
+                if (improvedBest) best = node;
                 earlyStop?.Consider(node.State, node.Outcome);
+                if (improvedBest && node.Outcome == RoomOutcome.BattleWon && onWinningIncumbent != null &&
+                    !cancellationToken.IsCancellationRequested && earlyStop?.Reached != true)
+                {
+                    onWinningIncumbent(new BattlePlanResult(node.State, node.Outcome, node.Steps, node.Score, node.Turns,
+                        nodes, duplicates, pruned, watch.Elapsed, timedOut: false, cancelled: false, nodeLimit: false,
+                        actionLimit: actionLimit, completed: true, unsupported, policyBaselineScore: null,
+                        requestedTurns: maxTurns, usedShorterHorizon: false, searchedToBattleEnd: options.SearchToBattleEnd,
+                        stepLimit: stepLimit, maxSteps: options.MaxSteps, searchMetrics: workspace.Metrics,
+                        stoppedEarly: false, pyreHealthUpperBound: earlyStop?.PyreHealthUpperBound,
+                        beamExpandedNodes: beamNodes));
+                }
                 // A usable shorter window ends after a complete EndTurn. Do
                 // not publish an arbitrary truncated action sequence.
                 if (!Terminal(node) && node.Turns > 0 && node.Actions == 0 && node.Steps[node.Steps.Count - 1].IsEndTurn &&
@@ -258,7 +272,7 @@ namespace MonsterTrain2Poju.Model
                 }
                 return baseline;
             }
-            Node TacticalRollout(Node current, int room)
+            Node TacticalRollout(Node current, int room, bool prioritizeChampion = true)
             {
                 while (!Stop() && current.Turns < maxTurns && !Terminal(current) && CanExpand(current))
                 {
@@ -267,7 +281,7 @@ namespace MonsterTrain2Poju.Model
                     if (current.Actions < options.MaxActionsPerTurn)
                     {
                         chosen = workspace.Choose(current.State, out IReadOnlyList<UnsupportedActionAttempt> omitted,
-                            room, StopTransitions);
+                            room, StopTransitions, prioritizeChampion);
                         foreach (UnsupportedActionAttempt attempt in omitted) Unsupported(attempt);
                     }
                     else actionLimit = true;
@@ -293,7 +307,7 @@ namespace MonsterTrain2Poju.Model
             // publishable turn boundary. Preserve the bounded EndTurn fallback.
             if (options.SearchToBattleEnd && (options.MaxSteps == 1 || options.MaxNodes == 1)) Rollout(root);
             bool usedBossTargetAlternate = false;
-            if (options.UseTacticalSeed)
+            if (!skipPrimarySeed && options.UseTacticalSeed)
             {
                 Node tactical = root;
                 while (!Stop() && tactical.Turns < maxTurns && !Terminal(tactical) && CanExpand(tactical))
@@ -303,7 +317,7 @@ namespace MonsterTrain2Poju.Model
                     if (tactical.Actions < options.MaxActionsPerTurn)
                     {
                         chosen = workspace.Choose(tactical.State, out IReadOnlyList<UnsupportedActionAttempt> omitted,
-                            options.PreferredDeploymentRoom, StopTransitions);
+                            options.PreferredDeploymentRoom, StopTransitions, primaryPrioritizeChampion);
                         foreach (UnsupportedActionAttempt attempt in omitted) Unsupported(attempt);
                         if (tryBossTargetAlternate && ReferenceEquals(tactical, root) && chosen != null && !Stop())
                         {
@@ -377,7 +391,7 @@ namespace MonsterTrain2Poju.Model
             // When UseTacticalSeed already walked the same preferred floor without
             // diverging on a boss-target override, avoid burning shared nodes
             // re-walking identical cached choices on that same floor.
-            bool runStrengthSeed = !options.UseTacticalSeed || usedBossTargetAlternate;
+            bool runStrengthSeed = !skipPrimarySeed && (!options.UseTacticalSeed || usedBossTargetAlternate);
             Node strength = root;
             bool adaptDeployment = !options.UseTacticalSeed && options.AllowShorterHorizon && options.PreferredDeploymentRoom == 2;
             // The interactive default can improve its opening preference.
@@ -393,7 +407,7 @@ namespace MonsterTrain2Poju.Model
                 if (strength.Actions < options.MaxActionsPerTurn)
                 {
                     chosen = workspace.Choose(strength.State, out IReadOnlyList<UnsupportedActionAttempt> omitted,
-                        strengthRoom, StopTransitions);
+                        strengthRoom, StopTransitions, primaryPrioritizeChampion);
                     foreach (UnsupportedActionAttempt attempt in omitted) Unsupported(attempt);
                 }
                 else actionLimit = true;
@@ -590,6 +604,8 @@ namespace MonsterTrain2Poju.Model
                     {
                         BattleActionEnumeration actions = workspace.Enumerate(node.State, shouldStop: StopTransitions);
                         foreach (UnsupportedActionAttempt attempt in actions.UnsupportedAttempts) Unsupported(attempt);
+                        bool splitRoot = beamPartitionStride > 1 && node.Steps.Count == 0;
+                        int candidateIndex = 0;
                         var children = new List<(Node Child, string? Key)>();
                         foreach (SupportedActionCandidate candidate in actions.SupportedCandidates)
                         {
@@ -597,7 +613,13 @@ namespace MonsterTrain2Poju.Model
                             // A soft deadline stops new transitions, but their scores
                             // can still affect the best complete forecast.
                             if (cancellationToken.IsCancellationRequested || earlyStop?.Reached == true) break;
+                            int currentCandidate = candidateIndex++;
                             Node child = Child(node, candidate.Result.State!, candidate.Result.Outcome, new BattleSearchStep(candidate.Action, false));
+                            if (splitRoot && currentCandidate % beamPartitionStride != beamPartitionIndex)
+                            {
+                                Consider(child);
+                                continue;
+                            }
                             string? key = Add(child);
                             children.Add((child, key));
                         }
@@ -617,14 +639,15 @@ namespace MonsterTrain2Poju.Model
                                 child.State.Spawn.Train.Rooms.Any(room => room.RoomIndex == first.RoomIndex &&
                                     room.Units.Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && unit.Health > 0))
                                 ? first.RoomIndex : rolloutRoom;
-                            TacticalRollout(child, childRoom);
+                            TacticalRollout(child, childRoom, primaryPrioritizeChampion);
                             break;
                         }
                     }
                     else actionLimit = true;
                     if (StopTransitions()) break;
-                    foreach (BattleEndTurnCandidate end in EndTurns(node.State))
-                        Add(Child(node, end.Result.State!, end.Result.Outcome, end.Step));
+                    if (beamPartitionStride <= 1 || node.Steps.Count > 0 || beamPartitionIndex == 0)
+                        foreach (BattleEndTurnCandidate end in EndTurns(node.State))
+                            Add(Child(node, end.Result.State!, end.Result.Outcome, end.Step));
                 }
                 next = next.OrderBy(node => node.Score).ThenBy(node => node.PositionCost)
                     .ThenByDescending(node => node.Turns).ThenBy(node => node.Steps.Count).ToList();

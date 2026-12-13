@@ -24,6 +24,7 @@ namespace MonsterTrain2Poju.Model
         public bool ReusedContinuation { get; }
         public bool ReusedSelection { get; }
         public bool CurrentActionOnly { get; }
+        public bool IsProgressive { get; }
         internal VerifiedAdviceContinuation? Continuation { get; }
         internal Dictionary<string, SelectionAdviceReuse.Result> SelectionCache { get; }
         private readonly long requestedAt;
@@ -35,7 +36,7 @@ namespace MonsterTrain2Poju.Model
             VerifiedAdviceContinuation? continuation = null, bool reusedWinningContinuation = false, bool reusedSelection = false,
             bool reusedContinuation = false, TimeSpan preparationElapsed = default,
             Dictionary<string, SelectionAdviceReuse.Result>? selectionCache = null, TimeSpan reuseCheckElapsed = default,
-            bool currentActionOnly = false)
+            bool currentActionOnly = false, bool isProgressive = false)
         {
             Root = root; RootKey = key; Plan = plan; CaptureElapsed = captureElapsed;
             PreparationElapsed = preparationElapsed;
@@ -45,6 +46,7 @@ namespace MonsterTrain2Poju.Model
             ReusedContinuation = reusedContinuation;
             ReusedSelection = reusedSelection;
             CurrentActionOnly = currentActionOnly;
+            IsProgressive = isProgressive;
             SelectionCache = selectionCache ?? new Dictionary<string, SelectionAdviceReuse.Result>(StringComparer.Ordinal);
         }
     }
@@ -54,12 +56,14 @@ namespace MonsterTrain2Poju.Model
     public sealed class BattleAdviceSession : IDisposable
     {
         private readonly Func<BattleTurnState, CancellationToken, BattlePlanResult> search;
+        private readonly Func<BattleTurnState, CancellationToken, Action<BattlePlanResult>?, BattlePlanResult>? progressiveSearch;
         private readonly Action<BattleTurnState, BattlePlanResult> verify;
         private readonly bool retainPlans;
         private readonly int? endlessActionFloor;
         private readonly object preparationOwner = new object();
         private VerifiedAdviceContinuation? continuation;
         private Task<BattleAdvice>? worker;
+        private BattleAdvice? workerProgressive;
         private CancellationTokenSource? cancellation;
         private BattleTurnState? pending;
         private BattleTurnState? observed;
@@ -77,6 +81,7 @@ namespace MonsterTrain2Poju.Model
         private bool disposed;
         public BattleAdviceStatus Status { get; private set; }
         public BattleAdvice? Current { get; private set; }
+        public BattleAdvice? Progressive { get; private set; }
         public string? Error { get; private set; }
         public long Generation => generation;
         public long SearchCount => Interlocked.Read(ref searchCount);
@@ -140,6 +145,15 @@ namespace MonsterTrain2Poju.Model
         internal BattleAdviceSession(Func<BattleTurnState, CancellationToken, BattlePlanResult> search, int? endlessActionFloor = null)
             : this(search, Verify) { retainPlans = true; this.endlessActionFloor = endlessActionFloor; }
 
+        internal BattleAdviceSession(Func<BattleTurnState, CancellationToken, Action<BattlePlanResult>?, BattlePlanResult> progressiveSearch,
+            int? endlessActionFloor = null)
+            : this((root, token) => progressiveSearch(root, token, null), Verify)
+        {
+            this.progressiveSearch = progressiveSearch ?? throw new ArgumentNullException(nameof(progressiveSearch));
+            retainPlans = true;
+            this.endlessActionFloor = endlessActionFloor;
+        }
+
         internal BattleAdviceSession(Func<BattleTurnState, CancellationToken, BattlePlanResult> search,
             Action<BattleTurnState, BattlePlanResult> verify)
         {
@@ -185,11 +199,12 @@ namespace MonsterTrain2Poju.Model
                 observationVersion++;
                 bool browsing = sameBattle ?? (observed != null && SelectionAdviceReuse.SameBattle(observed, state));
                 if (Current is { CurrentActionOnly: false }) reusable = Current;
+                else if (Progressive is { CurrentActionOnly: false }) { reusable = Progressive; continuation = Progressive.Continuation; }
                 if (!browsing) { generation++; cancellation?.Cancel(); }
                 if (reusable != null) reuseObservations.Add(new SelectionAdviceReuse.Observation(state));
                 currentKey = fullStateKey; observed = state;
                 observedKeyPrepared = keyPrepared;
-                Current = null; Error = null;
+                Current = null; Progressive = null; Error = null;
                 // A floor change must not cancel an in-flight search. Rebase
                 // that verified result onto the latest settled root afterward.
                 if (!browsing || worker == null || pending != null)
@@ -213,17 +228,26 @@ namespace MonsterTrain2Poju.Model
             observationVersion++;
             if (!preserveContinuation) { continuation = null; reusable = null; reuseObservations.Clear(); }
             else if (Current is { CurrentActionOnly: false }) reusable = Current;
+            else if (Progressive is { CurrentActionOnly: false }) { reusable = Progressive; continuation = Progressive.Continuation; }
             if (reusable == null && continuation == null) reuseObservations.Clear();
             if (currentKey != null) generation++;
             currentKey = pendingKey = null; pending = null;
             observed = null; observedKeyPrepared = false;
-            Current = null; Error = null; Status = BattleAdviceStatus.Idle;
+            Current = null; Progressive = null; Volatile.Write(ref workerProgressive, null); Error = null; Status = BattleAdviceStatus.Idle;
             cancellation?.Cancel();
         }
 
         public void Poll()
         {
             if (disposed) return;
+            if (worker != null && !worker.IsCompleted)
+            {
+                if (workerGeneration == generation && currentKey != null && workerRootKey == currentKey)
+                {
+                    BattleAdvice? live = Volatile.Read(ref workerProgressive);
+                    if (live != null && live.RootKey == currentKey) Progressive = live;
+                }
+            }
             if (worker != null && worker.IsCompleted)
             {
                 try
@@ -234,6 +258,7 @@ namespace MonsterTrain2Poju.Model
                         if (advice.RootKey == currentKey)
                         {
                             Current = advice;
+                            Progressive = null;
                             reusable = advice.CurrentActionOnly ? null : advice;
                             continuation = advice.Continuation;
                             // Starting or cancelling verification must not consume
@@ -244,6 +269,7 @@ namespace MonsterTrain2Poju.Model
                         }
                         else
                         {
+                            Progressive = null;
                             reusable = advice.CurrentActionOnly ? null : advice;
                             reuseObservations.RemoveRange(0, workerObservationCount);
                             pending = observed; pendingKey = currentKey;
@@ -255,16 +281,17 @@ namespace MonsterTrain2Poju.Model
                     if (workerGeneration == generation && currentKey != null)
                     {
                         if (workerRootKey == currentKey)
-                        { continuation = null; Error = error.Message; Status = BattleAdviceStatus.Unavailable; }
+                        { continuation = null; Progressive = null; Error = error.Message; Status = BattleAdviceStatus.Unavailable; }
                         else
                         {
+                            Progressive = null;
                             pending = observed;
                             pendingKey = currentKey;
                         }
                     }
                 }
                 finally
-                { worker = null; workerRootKey = null; cancellation!.Dispose(); cancellation = null; }
+                { worker = null; workerRootKey = null; Volatile.Write(ref workerProgressive, null); cancellation!.Dispose(); cancellation = null; }
             }
             if (worker == null && pending != null)
             {
@@ -281,6 +308,7 @@ namespace MonsterTrain2Poju.Model
                 pending = null; pendingKey = null;
                 workerGeneration = generation;
                 workerRootKey = key;
+                Volatile.Write(ref workerProgressive, null);
                 cancellation = new CancellationTokenSource();
                 CancellationToken token = cancellation.Token;
                 worker = Task.Run(() =>
@@ -323,7 +351,69 @@ namespace MonsterTrain2Poju.Model
                     else
                     {
                         Interlocked.Increment(ref searchCount);
-                        plan = search(root, token);
+                        if (progressiveSearch != null && retainPlans)
+                        {
+                            // Verify winning incumbents asynchronously on a single
+                            // coalesced background verifier so search workers never
+                            // stall and every displayed progressive win is full-state/RNG verified.
+                            var progressiveCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            CancellationToken pToken = progressiveCts.Token;
+                            object pLock = new object();
+                            BattlePlanResult? pendingWin = null;
+                            Task? verifierTask = null;
+                            void QueueProgressiveWin(BattlePlanResult candidateWin)
+                            {
+                                if (pToken.IsCancellationRequested) return;
+                                lock (pLock)
+                                {
+                                    if (pToken.IsCancellationRequested) return;
+                                    if (pendingWin != null && candidateWin.Score > pendingWin.Score) return;
+                                    pendingWin = candidateWin;
+                                    if (verifierTask != null && !verifierTask.IsCompleted) return;
+                                    verifierTask = Task.Run(() =>
+                                    {
+                                        while (true)
+                                        {
+                                            BattlePlanResult? next;
+                                            lock (pLock)
+                                            {
+                                                next = pendingWin;
+                                                pendingWin = null;
+                                                if (next == null || pToken.IsCancellationRequested) return;
+                                            }
+                                            try
+                                            {
+                                                var pv = Stopwatch.StartNew();
+                                                VerifiedAdviceContinuation? pProof = VerifyAndRetain(root, next, true, pToken, verifiedRootKey: key);
+                                                pv.Stop();
+                                                if (pToken.IsCancellationRequested || pProof == null) continue;
+                                                var verified = new BattleAdvice(root, key, next, captureElapsed, queued, pv.Elapsed, requestedAt,
+                                                    pProof, preparationElapsed: preparationElapsed, reuseCheckElapsed: reuseCheckElapsed,
+                                                    isProgressive: true);
+                                                if (!pToken.IsCancellationRequested)
+                                                    Volatile.Write(ref workerProgressive, verified);
+                                            }
+                                            catch { /* Never fail the main search over an obsolete progressive check. */ }
+                                        }
+                                    });
+                                }
+                            }
+                            try { plan = progressiveSearch(root, token, QueueProgressiveWin); }
+                            finally
+                            {
+                                Task? activeVerifier;
+                                lock (pLock)
+                                {
+                                    pendingWin = null;
+                                    progressiveCts.Cancel();
+                                    activeVerifier = verifierTask;
+                                }
+                                if (activeVerifier != null && !activeVerifier.IsCompleted)
+                                    _ = activeVerifier.ContinueWith(_ => progressiveCts.Dispose(), TaskScheduler.Default);
+                                else progressiveCts.Dispose();
+                            }
+                        }
+                        else plan = search(root, token);
                         token.ThrowIfCancellationRequested();
                         verification.Start();
                         if (endlessActionFloor is int floor && TryEndlessAction(root, plan, floor, token) is { } fallback)

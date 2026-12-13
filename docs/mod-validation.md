@@ -2422,3 +2422,21 @@ Arkion 契约 3 与 10、Athane 召唤、Devote Treasure、OriginalOpeningForsak
 `cedd5f2d...9b`），备份/回执
 `BepInEx/PojuBackups/DynamicBudgetAndSlotGuide-20261213-011937/installation.json`。
 未跑 Mac 构建与全量千归档回归。
+
+## 连打站位引导优化、多核根分裂并行与渐进式胜局刷新 · 0.2.446 · 2026-12-13
+
+`BattleAdvisorOverlay.Guidance` 放行连打临时步骤（`stepIndex > 0`）与渐进胜局期间持续
+显示楼层/站位光柱；`AdvisorPlacementHighlight` 改用屏幕投影精确计算单单位楼层前后方向、
+在槽位条加 `后 ... 前` 端标并在顶层防箭头重叠。`ParallelBattlePlanner` / `BattlePlanner`
+/ `AdvisorPlugin` 将 `SearchWorkers` 扩展至 `1..8`（16 核默认 6 线程），开局并发覆盖全楼层
+与非勇者优先种子，Beam 根节点按 `beamPartitionIndex/Stride` 互斥分裂防重复；
+`BattleAdviceSession` / `BattleAdvisorOverlay` 新增经 `VerifyAndRetain` 全验证的渐进式
+胜局（`session.Progressive`）即时上屏与出牌零重搜续行复用。详见
+[multi-worker-and-progressive-guidance.md](multi-worker-and-progressive-guidance.md)。
+
+离线验证：6 线程下 `g67`（3 环肉团契约 10）3s 即搜出 `41->40` 胜局（首胜 `781ms`），
+端到端渐进会话于 `1952ms` 发布全验证 48 步胜局并在落牌后 `59ms` 零重搜复用剩余 47 步；
+10 场 6 线程 3s 基准 `10/10 Verify=OK`、`totalWinPyre` 从 `234` 升至 `249`；
+`Check-BattlePlanner`、`Check-BattleAdvisor`、`--parallel-opening-portfolio/horizon/merge-only`
+及全部预算检查均通过；4 个工程 Release 编译 0 错误。因用户真实游戏正在运行，隔离原生
+验收与 Steam 离线安装留待关闭游戏后执行。

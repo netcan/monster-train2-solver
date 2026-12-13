@@ -86,11 +86,12 @@ namespace MonsterTrain2Poju.Probe
             }
             if (card == null) { HideGuidance(); return; }
 
-            bool adviceCurrent = ReferenceEquals(displayed, session.Current);
+            bool adviceCurrent = ReferenceEquals(displayed, session.Current) || ReferenceEquals(displayed, session.Progressive);
             guidanceHighlight.SetTarget(card, authorized: true, pendingDim: !adviceCurrent || selectionPending);
 
-            bool placementAllowed = !advice.CurrentActionOnly && stepIndex == 0 &&
-                (adviceCurrent || (selectionPending && !captureNeeded && preparation == null));
+            bool placementAllowed = !advice.CurrentActionOnly &&
+                (stepIndex == 0 && (adviceCurrent || (selectionPending && !captureNeeded && preparation == null)) ||
+                 stepIndex > 0);
             if (!placementAllowed) { placementHighlight.Hide(); return; }
             CharacterState? targetUnit = null;
             if (action.TargetUnitId > 0)

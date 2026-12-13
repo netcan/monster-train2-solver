@@ -130,7 +130,7 @@ namespace MonsterTrain2Poju.Probe
             PreferredDeploymentRoom = int.Parse(Environment.GetEnvironmentVariable("MT2_PROBE_PLANNER_DEPLOYMENT_ROOM") ?? "2"),
             TacticalSeed = Environment.GetEnvironmentVariable("MT2_PROBE_PLANNER_TACTICAL_SEED") == "1",
             PlannerBackend = string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MT2_PROBE_DOTNET_PLANNER")) ? "in-process" : "dotnet",
-            TimeLimitMs = timeLimitMs, MaxNodes = SearchMaxNodes(timeLimitMs),
+            TimeLimitMs = timeLimitMs, MaxNodes = SearchMaxNodes(timeLimitMs, searchWorkers),
             WholeBattle = wholeBattle, MaxSteps = maxSteps, SearchWorkers = searchWorkers,
             StopAtBestPyreHealth = stopAtBestPyreHealth,
             Scenario = AllGameManagers.Instance?.GetSaveManager()?.GetCurrentScenarioData()?.name,
@@ -160,14 +160,27 @@ namespace MonsterTrain2Poju.Probe
             bool tactical = settings?.TacticalSeed ?? Environment.GetEnvironmentVariable("MT2_PROBE_PLANNER_TACTICAL_SEED") == "1";
             string? externalTool = playerSession ? null : Environment.GetEnvironmentVariable("MT2_PROBE_DOTNET_PLANNER");
             if (string.IsNullOrEmpty(externalTool))
-                session = new BattleAdviceSession((root, token) =>
-                {
-                    int budgetMs = Volatile.Read(ref timeLimitMs);
-                    return ParallelBattlePlanner.Plan(root,
-                        new BattlePlannerOptions(SearchMaxNodes(budgetMs), horizon, 8, timeLimit: TimeSpan.FromMilliseconds(budgetMs),
-                        preferredDeploymentRoom: floor, useTacticalSeed: tactical, allowShorterHorizon: playerSession || wholeBattle,
-                        searchToBattleEnd: wholeBattle, maxSteps: maxSteps, stopAtBestPyreHealth: stopAtBestPyreHealth), searchWorkers, token);
-                }, endlessActionFloor: playerSession ? floor : null);
+            {
+                if (playerSession && wholeBattle)
+                    session = new BattleAdviceSession((root, token, onWin) =>
+                    {
+                        int budgetMs = Volatile.Read(ref timeLimitMs);
+                        return ParallelBattlePlanner.Plan(root,
+                            new BattlePlannerOptions(SearchMaxNodes(budgetMs, searchWorkers), horizon, 8, timeLimit: TimeSpan.FromMilliseconds(budgetMs),
+                            preferredDeploymentRoom: floor, useTacticalSeed: tactical, allowShorterHorizon: true,
+                            searchToBattleEnd: true, maxSteps: maxSteps, stopAtBestPyreHealth: stopAtBestPyreHealth),
+                            searchWorkers, token, budgetMs >= 5000 ? onWin : null);
+                    }, endlessActionFloor: floor);
+                else
+                    session = new BattleAdviceSession((root, token) =>
+                    {
+                        int budgetMs = Volatile.Read(ref timeLimitMs);
+                        return ParallelBattlePlanner.Plan(root,
+                            new BattlePlannerOptions(SearchMaxNodes(budgetMs, searchWorkers), horizon, 8, timeLimit: TimeSpan.FromMilliseconds(budgetMs),
+                            preferredDeploymentRoom: floor, useTacticalSeed: tactical, allowShorterHorizon: playerSession || wholeBattle,
+                            searchToBattleEnd: wholeBattle, maxSteps: maxSteps, stopAtBestPyreHealth: stopAtBestPyreHealth), searchWorkers, token);
+                    }, endlessActionFloor: playerSession ? floor : null);
+            }
             else
             {
                 if (wholeBattle || searchWorkers != 1) throw new InvalidOperationException("Whole-battle/parallel search requires the in-process planner.");
@@ -230,7 +243,8 @@ namespace MonsterTrain2Poju.Probe
             body.supportRichText = false;
             cardHover = body.gameObject.AddComponent<AdvisorCardHover>();
             cardHover.Body = body; cardHover.Viewport = viewRect; cardHover.Layer = (RectTransform)canvas.transform;
-            cardHover.CanHover = () => displayed != null && ReferenceEquals(displayed, session.Current) &&
+            cardHover.CanHover = () => displayed != null &&
+                (ReferenceEquals(displayed, session.Current) || ReferenceEquals(displayed, session.Progressive)) &&
                 !paused && panelVisible && !captureNeeded && !selectionPending && preparation == null &&
                 AllGameManagers.Instance?.GetSaveManager()?.PreviewMode == false && !PreviewRngIsolation.Active;
             CreateGuidanceUi(font);
@@ -278,8 +292,14 @@ namespace MonsterTrain2Poju.Probe
             if (debugSnapshots && Input.GetKeyDown(debugSnapshotKey)) WriteDebugSnapshot("manual");
         }
 
-        internal static int SearchMaxNodes(int budgetMs) =>
-            Math.Max(256, Math.Min(2048, (int)((long)budgetMs * 256 / 3000)));
+        internal static int SearchMaxNodes(int budgetMs) => SearchMaxNodes(budgetMs, 2);
+
+        internal static int SearchMaxNodes(int budgetMs, int workers)
+        {
+            int baseNodes = Math.Max(256, Math.Min(2048, (int)((long)budgetMs * 256 / 3000)));
+            int effectiveWorkers = Math.Max(2, Math.Min(8, workers));
+            return effectiveWorkers <= 2 ? baseNodes : Math.Min(4096, (int)((long)baseNodes * effectiveWorkers / 2));
+        }
 
         private void SetSearchTimeLimit(int value)
         {
@@ -322,6 +342,7 @@ namespace MonsterTrain2Poju.Probe
             if (statusLabel == null) return;
             if (pending) cardHover.Clear();
             statusLabel.text = pending ? tentativeSteps > 0 ? "临时步骤 · 待确认" : "正在核对后续步骤 · 原方案待确认" :
+                displayed?.IsProgressive == true ? "已找到胜局 · 后台继续优化更低战损…" :
                 displayed?.CurrentActionOnly == true ? AdvisorForecastPresentation.CurrentActionOnly : SearchScopeLabel;
             body.color = pending ? new Color(.65f, .72f, .78f) : new Color(.91f, .94f, .98f);
         }
@@ -538,12 +559,36 @@ namespace MonsterTrain2Poju.Probe
             }
             // A selection-sensitive effect can make the retained line diverge.
             // As soon as replay falls back to search, hide its old forecast.
-            if (session.Current == null && session.SearchCount != displayedSearches) displayed = null;
+            if (session.Current == null && session.Progressive == null && session.SearchCount != displayedSearches) displayed = null;
+            if (session.Current == null && session.Status == BattleAdviceStatus.Planning &&
+                session.Progressive is BattleAdvice progressive && !ReferenceEquals(displayed, progressive) &&
+                !captureNeeded && preparation == null && !selectionPending)
+            {
+                bool preserveScroll = displayed != null && displayed.IsProgressive && displayed.RootKey == progressive.RootKey;
+                float scroll = preserveScroll ? planScroll.verticalNormalizedPosition : 1;
+                displayed = progressive; tentativeSteps = 0; pendingCardChoice = null;
+                displayFrame = Time.frameCount;
+                displayedSearches = session.SearchCount;
+                string description = Describe(displayed);
+                if (body.text != description)
+                {
+                    body.text = description;
+                    LayoutRebuilder.ForceRebuildLayoutImmediate(body.rectTransform);
+                }
+                if (!preserveScroll) planScroll.StopMovement();
+                planScroll.verticalNormalizedPosition = scroll;
+                SetPending(false);
+                int pyre = progressive.Plan.State.Spawn.Train.Rooms.SelectMany(room => room.Units)
+                    .Where(unit => unit.IsPyre).Select(unit => unit.Health).FirstOrDefault();
+                log.LogInfo("POJU-ADVICE-PROGRESSIVE generation=" + session.Generation + " steps=" + progressive.Plan.Steps.Count +
+                    " pyre=" + pyre + " elapsedMs=" + progressive.Plan.Elapsed.TotalMilliseconds.ToString("F1") +
+                    " verifyMs=" + progressive.VerificationElapsed.TotalMilliseconds.ToString("F1"));
+            }
             if (publicationChecked && session.Current != null && !ReferenceEquals(displayed, session.Current))
             {
                 PublicationRootChecks++;
                 bool preserveScroll = displayed != null && session.SearchCount == displayedSearches &&
-                    (session.Current.ReusedContinuation || session.Current.ReusedSelection) &&
+                    (session.Current.ReusedContinuation || session.Current.ReusedSelection || displayed.IsProgressive) &&
                     (showFullPlan || displayed.Root.Spawn.Turn == session.Current.Root.Spawn.Turn);
                 float scroll = preserveScroll ? planScroll.verticalNormalizedPosition : 1;
                 displayed = session.Current; tentativeSteps = 0; pendingCardChoice = null; Published++;
@@ -616,7 +661,8 @@ namespace MonsterTrain2Poju.Probe
                     session.Status == BattleAdviceStatus.Planning && session.SearchCount != displayedSearches ?
                     "正在计算新方案…\n你可以继续操作，建议会随局面更新。" : "正在核对局面…");
             }
-            else SetPending(!ReferenceEquals(displayed, session.Current) || captureNeeded || selectionPending || preparation != null);
+            else SetPending((!ReferenceEquals(displayed, session.Current) && !ReferenceEquals(displayed, session.Progressive)) ||
+                captureNeeded || selectionPending || preparation != null);
         }
 
         private void TogglePause()
@@ -809,7 +855,7 @@ namespace MonsterTrain2Poju.Probe
                 if (action.PlayerPosition >= 0)
                 {
                     text.Append(" · 部署位 ").Append(action.PlayerPosition + 1);
-                    string? positionHint = !tentative && index == skipped
+                    string? positionHint = index == skipped
                         ? AdvisorPlacementHighlight.DescribeLiveSlotPosition(managers.GetRoomManager()?.GetRoom(action.RoomIndex), action.PlayerPosition)
                         : action.PlayerPosition == 0 ? "最前" : null;
                     if (!string.IsNullOrEmpty(positionHint)) text.Append("（").Append(positionHint).Append("）");
@@ -860,7 +906,10 @@ namespace MonsterTrain2Poju.Probe
                 }
             }
             if (tentative) { text.Append("\n\n局面核对后更新，暂勿依赖预测结果。"); return text.ToString(); }
-            if (advice.ReusedSelection) text.Append("\n\n沿用当前建议");
+            if (advice.IsProgressive)
+                text.Append("\n\n已搜索 ").Append((plan.Elapsed.TotalMilliseconds / 1000).ToString("F2"))
+                    .Append(" 秒 · 可直接按建议操作\n后台继续优化更低战损…");
+            else if (advice.ReusedSelection) text.Append("\n\n沿用当前建议");
             else if (advice.ReusedWinningContinuation) text.Append("\n\n沿用已验证胜局");
             else if (advice.ReusedContinuation) text.Append("\n\n沿用已验证步骤");
             else text.Append("\n\n搜索 ").Append((plan.Elapsed.TotalMilliseconds / 1000).ToString("F2")).Append(" 秒");
@@ -923,7 +972,7 @@ namespace MonsterTrain2Poju.Probe
             input.Offset = tentativeSteps;
             FullBattleTrace? trace = FullBattleTrace.Active;
             if (displayed == null || paused || HiddenPause || trace == null || tentativeSteps >= displayed.Plan.Steps.Count ||
-                (tentativeSteps == 0 && !ReferenceEquals(displayed, session.Current))) return input;
+                (tentativeSteps == 0 && !ReferenceEquals(displayed, session.Current) && !ReferenceEquals(displayed, session.Progressive))) return input;
             if (actor != null)
             {
                 var action = displayed.Plan.Steps[tentativeSteps].Action;

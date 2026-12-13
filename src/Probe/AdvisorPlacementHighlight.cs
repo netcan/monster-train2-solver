@@ -151,11 +151,11 @@ namespace MonsterTrain2Poju.Probe
             if (slot && slotFill != null && slotRect != null)
             {
                 Color accentFill = alignedHover
-                    ? new Color(.14f, .92f, .46f, PendingDim ? .09f : .22f)
-                    : new Color(1f, .76f, .10f, PendingDim ? .08f : .18f);
+                    ? new Color(.14f, .92f, .46f, PendingDim ? .16f : .22f)
+                    : new Color(1f, .76f, .10f, PendingDim ? .14f : .18f);
                 Color accentEdge = alignedHover
-                    ? new Color(.36f, 1f, .64f, PendingDim ? .48f : .98f)
-                    : new Color(1f, .86f, .24f, PendingDim ? .45f : .96f * pulse);
+                    ? new Color(.36f, 1f, .64f, PendingDim ? .82f : .98f)
+                    : new Color(1f, .86f, .24f, PendingDim ? .78f : .96f * pulse);
                 slotFill.color = accentFill;
                 AdvisorGuidanceGeometry.SetCentered(slotRect, slotArea.center, slotArea.size);
                 for (int edge = 0; edge < 4; edge++)
@@ -166,42 +166,44 @@ namespace MonsterTrain2Poju.Probe
                     slotBeam != null && slotBeamRect != null)
                 {
                     float beamHeight = Mathf.Max(slotArea.height + 10f, 56f);
-                    slotBeamBacking.color = new Color(.03f, .04f, .06f, PendingDim ? .35f : .72f);
+                    slotBeamBacking.color = new Color(.03f, .04f, .06f, PendingDim ? .62f : .76f);
                     AdvisorGuidanceGeometry.SetCentered(slotBeamBackingRect, slotArea.center, new Vector2(8f, beamHeight));
                     slotBeam.color = alignedHover
-                        ? new Color(.52f, 1f, .74f, PendingDim ? .5f : 1f)
-                        : new Color(1f, .92f, .38f, PendingDim ? .45f : pulse);
+                        ? new Color(.52f, 1f, .74f, PendingDim ? .88f : 1f)
+                        : new Color(1f, .92f, .38f, PendingDim ? .82f : pulse);
                     AdvisorGuidanceGeometry.SetCentered(slotBeamRect, slotArea.center, new Vector2(4f, beamHeight));
                 }
 
                 float pointerY = slotArea.yMax + 13f + bob;
-                if (slotPointerText != null && slotPointerRect != null)
-                {
-                    slotPointerText.text = alignedHover ? "✓" : "▼";
-                    slotPointerText.color = alignedHover
-                        ? new Color(.45f, 1f, .70f, PendingDim ? .55f : 1f)
-                        : new Color(1f, .88f, .26f, PendingDim ? .5f : 1f);
-                    AdvisorGuidanceGeometry.SetCentered(slotPointerRect, new Vector2(slotArea.center.x, pointerY), new Vector2(36f, 24f));
-                }
-
+                bool chipBelowSlot = false;
                 if (showSlotChip && slotChip != null && slotChipRect != null && slotLabelText != null)
                 {
                     slotLabelText.text = slotCaption;
                     slotLabelText.color = alignedHover
-                        ? new Color(.78f, 1f, .88f, PendingDim ? .6f : .98f)
-                        : new Color(1f, .95f, .74f, PendingDim ? .55f : .98f);
+                        ? new Color(.78f, 1f, .88f, PendingDim ? .88f : .98f)
+                        : new Color(1f, .95f, .74f, PendingDim ? .85f : .98f);
                     slotChip.color = alignedHover
-                        ? new Color(.03f, .13f, .07f, PendingDim ? .55f : .94f)
-                        : new Color(.08f, .06f, .02f, PendingDim ? .55f : .92f);
+                        ? new Color(.03f, .13f, .07f, PendingDim ? .86f : .94f)
+                        : new Color(.08f, .06f, .02f, PendingDim ? .84f : .92f);
                     bool twoLines = slotCaption.IndexOf('\n') >= 0;
-                    float chipWidth = EstimateChipWidth(slotCaption, 14, 136f, 340f);
+                    float chipWidth = EstimateChipWidth(slotCaption, 14, 148f, 360f);
                     float chipHeight = twoLines ? 46f : 28f;
                     slotChipSize = new Vector2(chipWidth, chipHeight);
                     Rect layerRect = Layer.rect;
                     float chipX = Mathf.Clamp(slotArea.center.x,
                         layerRect.xMin + chipWidth * .5f + 10f, layerRect.xMax - chipWidth * .5f - 10f);
-                    float chipY = Mathf.Clamp(slotArea.yMax + 26f + chipHeight * .5f,
-                        layerRect.yMin + chipHeight * .5f + 10f, layerRect.yMax - chipHeight * .5f - 10f);
+                    float aboveY = slotArea.yMax + 26f + chipHeight * .5f;
+                    float maxChipY = layerRect.yMax - chipHeight * .5f - 10f;
+                    float chipY;
+                    if (aboveY <= maxChipY + 4f)
+                        chipY = Mathf.Min(aboveY, maxChipY);
+                    else
+                    {
+                        // Top floor near screen ceiling: place chip below the
+                        // corridor so it never collides with the downward arrow.
+                        chipY = Mathf.Max(slotArea.yMin - 12f - chipHeight * .5f, layerRect.yMin + chipHeight * .5f + 10f);
+                        chipBelowSlot = true;
+                    }
                     slotChipCenter = new Vector2(chipX, chipY);
                     AdvisorGuidanceGeometry.SetCentered(slotChipRect, slotChipCenter, slotChipSize);
                     if (slotChipAccent != null && slotChipAccentRect != null)
@@ -213,6 +215,17 @@ namespace MonsterTrain2Poju.Probe
                         slotChipAccentRect.anchoredPosition = Vector2.zero;
                         slotChipAccentRect.sizeDelta = new Vector2(0f, 2.5f);
                     }
+                }
+
+                if (slotPointerText != null && slotPointerRect != null)
+                {
+                    if (!chipBelowSlot && showSlotChip)
+                        pointerY = Mathf.Min(pointerY, slotChipCenter.y - slotChipSize.y * .5f - 10f);
+                    slotPointerText.text = alignedHover ? "✓" : "▼";
+                    slotPointerText.color = alignedHover
+                        ? new Color(.45f, 1f, .70f, PendingDim ? .88f : 1f)
+                        : new Color(1f, .88f, .26f, PendingDim ? .85f : 1f);
+                    AdvisorGuidanceGeometry.SetCentered(slotPointerRect, new Vector2(slotArea.center.x, pointerY), new Vector2(36f, 24f));
                 }
             }
 
@@ -297,6 +310,7 @@ namespace MonsterTrain2Poju.Probe
             float screenStep = 76f;
             bool frontOnRight = true;
 
+            Vector3 singleUnitFrontStep = new Vector3(1.2f, 0f, 0f);
             if (count >= 2 &&
                 AdvisorGuidanceGeometry.TryProjectWorldPoint(camera, occupantBuffer[0].WorldPosition, Layer, out Vector2 frontPx) &&
                 AdvisorGuidanceGeometry.TryProjectWorldPoint(camera, occupantBuffer[count - 1].WorldPosition, Layer, out Vector2 backPx))
@@ -313,7 +327,18 @@ namespace MonsterTrain2Poju.Probe
                     try
                     {
                         Vector2 range = point0.GetRange(2, room.GetCurrentCapacityCount(Team.Type.Monsters));
-                        frontOnRight = range.x >= range.y;
+                        Vector3 localPos = point0.GetLocalPosition();
+                        Vector3 rootPos = room.GetRootPosition();
+                        Vector3 frontWorld = rootPos + new Vector3(range.x, localPos.y, localPos.z);
+                        Vector3 backWorld = rootPos + new Vector3(range.y, localPos.y, localPos.z);
+                        Vector3 delta = frontWorld - backWorld;
+                        if (delta.sqrMagnitude > .0001f)
+                            singleUnitFrontStep = delta.normalized * Mathf.Max(.85f, delta.magnitude * .38f);
+                        if (AdvisorGuidanceGeometry.TryProjectWorldPoint(camera, frontWorld, Layer, out Vector2 fPx) &&
+                            AdvisorGuidanceGeometry.TryProjectWorldPoint(camera, backWorld, Layer, out Vector2 bPx))
+                            frontOnRight = fPx.x >= bPx.x;
+                        else
+                            frontOnRight = range.x >= range.y;
                     }
                     catch { frontOnRight = true; }
                 }
@@ -349,27 +374,9 @@ namespace MonsterTrain2Poju.Probe
                 // Before the player hovers this floor, existing units still sit
                 // in the N-unit layout. Place the insertion marker in the exact
                 // visual gap relative to those visible units.
-                Vector3 frontStep;
-                if (count >= 2)
-                {
-                    frontStep = occupantBuffer[0].WorldPosition - occupantBuffer[1].WorldPosition;
-                }
-                else
-                {
-                    float stepMag = 1.2f;
-                    SpawnPoint? point0 = null;
-                    try { point0 = room.GetMonsterPoint(0); } catch { }
-                    if (point0 != null)
-                    {
-                        try
-                        {
-                            Vector2 range = point0.GetRange(2, room.GetCurrentCapacityCount(Team.Type.Monsters));
-                            stepMag = Mathf.Max(.75f, Mathf.Abs(range.y - range.x) * .38f);
-                        }
-                        catch { }
-                    }
-                    frontStep = new Vector3(frontOnRight ? stepMag : -stepMag, 0f, 0f);
-                }
+                Vector3 frontStep = count >= 2
+                    ? occupantBuffer[0].WorldPosition - occupantBuffer[1].WorldPosition
+                    : singleUnitFrontStep;
                 if (clampedPos == 0)
                     targetWorld = occupantBuffer[0].WorldPosition + frontStep * .52f;
                 else if (clampedPos >= count)
@@ -445,14 +452,16 @@ namespace MonsterTrain2Poju.Probe
 
         private static string BuildSlotRail(int unitCount, int insertPos, bool aligned, bool frontOnRight)
         {
-            // Render one dot per existing unit plus the insertion marker in
-            // actual screen left-to-right order so crowded floors are unambiguous.
+            // Render directional labels plus one dot per existing unit and the
+            // insertion marker in exact screen left-to-right order.
             int leftUnits = frontOnRight ? unitCount - insertPos : insertPos;
             int rightUnits = frontOnRight ? insertPos : unitCount - insertPos;
-            var sb = new StringBuilder(unitCount * 2 + 8);
+            var sb = new StringBuilder(unitCount * 2 + 16);
+            sb.Append(frontOnRight ? "后  " : "前  ");
             for (int i = 0; i < leftUnits; i++) sb.Append("● ");
             sb.Append(aligned ? "[✓]" : "[★]");
             for (int i = 0; i < rightUnits; i++) sb.Append(" ●");
+            sb.Append(frontOnRight ? "  前" : "  后");
             return sb.ToString();
         }
 

@@ -1,20 +1,25 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 
 namespace MonsterTrain2Poju.Model
 {
-    // A small portfolio of independent, diversified searches. No Unity APIs,
+    // A portfolio of independent, diversified searches. No Unity APIs,
     // mutable branch caches, transposition tables or RNG instances are shared.
     public static class ParallelBattlePlanner
     {
         public static BattlePlanResult Plan(BattleTurnState source, BattlePlannerOptions options,
             int maxWorkers = 2, CancellationToken cancellationToken = default)
+            => Plan(source, options, maxWorkers, cancellationToken, null);
+
+        internal static BattlePlanResult Plan(BattleTurnState source, BattlePlannerOptions options,
+            int maxWorkers, CancellationToken cancellationToken, Action<BattlePlanResult>? onWinningIncumbent)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (options == null) throw new ArgumentNullException(nameof(options));
-            if (maxWorkers < 1 || maxWorkers > 2) throw new ArgumentOutOfRangeException(nameof(maxWorkers));
+            if (maxWorkers < 1 || maxWorkers > 8) throw new ArgumentOutOfRangeException(nameof(maxWorkers));
             int count = Math.Min(maxWorkers, Math.Min(options.MaxNodes, Math.Max(1, Environment.ProcessorCount - 1)));
             if (cancellationToken.IsCancellationRequested) count = 1;
             var watch = Stopwatch.StartNew();
@@ -27,6 +32,7 @@ namespace MonsterTrain2Poju.Model
             int[] rooms = deployableAlternates.Length > 0 ? deployableAlternates :
                 source.PlayRules?.Rooms.Select(room => room.RoomIndex)
                     .Where(room => room != options.PreferredDeploymentRoom).OrderBy(room => room).ToArray() ?? Array.Empty<int>();
+            int[] allOpeningFloors = new[] { options.PreferredDeploymentRoom }.Concat(deployableAlternates).Distinct().ToArray();
             bool openingDeployment = options.SearchToBattleEnd && options.AllowShorterHorizon && source.Spawn.Turn == 0 &&
                 !source.Spawn.Train.Rooms.SelectMany(room => room.Units)
                     .Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && unit.Health > 0);
@@ -37,11 +43,31 @@ namespace MonsterTrain2Poju.Model
             // Both fixed policies retain all legal alternatives in their search.
             bool splitOpeningFloors = count > 1 && openingDeployment &&
                 !options.UseTacticalSeed && options.PreferredDeploymentRoom == 2;
-            // Once scheduled arrivals are exhausted, use the alternate worker to
-            // reach terminal states before the beam ranks intermediate positions.
+            // Once scheduled arrivals are exhausted, use worker 1 to reach
+            // terminal states via exact search before beam ranks intermediates.
             bool exploreTerminalRoutes = count > 1 && options.SearchToBattleEnd && source.Spawn.Turn > 0 &&
                 !source.Spawn.Looping && source.Spawn.Phase >= source.Spawn.Waves.Count && source.Spawn.QueuedOuterBoss == null &&
                 source.Spawn.QueuedTrueFinalBoss == null;
+            int beamWorkerCount = count <= 2 ? 1 : (exploreTerminalRoutes ? count - 1 : count);
+
+            object incumbentGate = new object();
+            double bestIncumbentScore = double.PositiveInfinity;
+            double bestIncumbentPos = double.PositiveInfinity;
+            Action<BattlePlanResult>? reportWin = onWinningIncumbent == null ? null : candidate =>
+            {
+                if (candidate.Outcome != RoomOutcome.BattleWon || cancellationToken.IsCancellationRequested || earlyStop?.Reached == true)
+                    return;
+                double pos = BattlePlanner.PositionCost(candidate.State, candidate.Outcome);
+                lock (incumbentGate)
+                {
+                    if (candidate.Score > bestIncumbentScore ||
+                        candidate.Score == bestIncumbentScore && pos >= bestIncumbentPos) return;
+                    bestIncumbentScore = candidate.Score;
+                    bestIncumbentPos = pos;
+                }
+                onWinningIncumbent(candidate);
+            };
+
             void Run(int index)
             {
                 Thread thread = Thread.CurrentThread;
@@ -50,49 +76,165 @@ namespace MonsterTrain2Poju.Model
                 {
                     thread.Priority = ThreadPriority.BelowNormal;
                     TimeSpan remaining = options.TimeLimit - watch.Elapsed;
-                    var branchOptions = new BattlePlannerOptions(
-                        options.MaxNodes / count + (index < options.MaxNodes % count ? 1 : 0),
-                        options.MaxTurns, options.BeamWidth, options.MaxActionsPerTurn,
-                        remaining > TimeSpan.Zero ? remaining : TimeSpan.FromTicks(1),
-                        index == 0 || rooms.Length == 0 ? options.PreferredDeploymentRoom : rooms[0],
-                        splitOpeningFloors || (index == 0 ? options.UseTacticalSeed : !options.UseTacticalSeed),
-                        options.AllowShorterHorizon, options.SearchToBattleEnd, options.MaxSteps, earlyStop != null);
+                    int workerNodes = options.MaxNodes / count + (index < options.MaxNodes % count ? 1 : 0);
+
                     if (index == 1 && exploreTerminalRoutes)
                     {
-                        results[index] = ExploreTerminalRoutes(source, branchOptions, earlyStop, cancellationToken);
+                        var exactOptions = new BattlePlannerOptions(workerNodes, options.MaxTurns, options.BeamWidth,
+                            options.MaxActionsPerTurn, remaining > TimeSpan.Zero ? remaining : TimeSpan.FromTicks(1),
+                            rooms.Length == 0 ? options.PreferredDeploymentRoom : rooms[0],
+                            !options.UseTacticalSeed, options.AllowShorterHorizon, options.SearchToBattleEnd,
+                            options.MaxSteps, earlyStop != null);
+                        results[index] = ExploreTerminalRoutes(source, exactOptions, earlyStop, cancellationToken);
+                        if (results[index].Outcome == RoomOutcome.BattleWon) reportWin?.Invoke(results[index]);
+                        return;
                     }
-                    else
+
+                    int branchRoom;
+                    bool branchTactical;
+                    bool primaryPrioritizeChampion = true;
+                    bool skipPrimarySeed = false;
+                    int[]? secondaryRooms = null;
+                    int[]? nonChampionRooms = null;
+                    bool tryBossTargetAlternate = false;
+                    int beamPartIdx = 0;
+                    int beamPartStride = 1;
+
+                    if (count <= 2)
                     {
-                        using var keys = new BattleStateKeys();
-                        bool tryBossTargetAlternate = index == 1 && !options.UseTacticalSeed &&
+                        // Preserve exact 1- and 2-worker portfolio assignments.
+                        branchRoom = index == 0 || rooms.Length == 0 ? options.PreferredDeploymentRoom : rooms[0];
+                        branchTactical = splitOpeningFloors || (index == 0 ? options.UseTacticalSeed : !options.UseTacticalSeed);
+                        tryBossTargetAlternate = index == 1 && !options.UseTacticalSeed &&
                             options.SearchToBattleEnd && options.AllowShorterHorizon && source.Spawn.Turn > 0 &&
                             !source.Spawn.Looping && source.Spawn.Waves.Count - source.Spawn.Phase is 1 or 2;
-                        int[]? secondaryRooms = openingDeployment
+                        secondaryRooms = openingDeployment
                             ? (count == 1 ? deployableAlternates : index == 1 && deployableAlternates.Length > 1 ? deployableAlternates.Skip(1).ToArray() : null)
                             : null;
-                        int[]? nonChampionRooms = !tryNonChampionOpening ? null : count == 1
+                        nonChampionRooms = !tryNonChampionOpening ? null : count == 1
                             ? deployableAlternates.Skip(1).Append(options.PreferredDeploymentRoom).Concat(deployableAlternates.Take(1)).ToArray()
                             : index == 0
                                 ? deployableAlternates.Skip(1).Append(options.PreferredDeploymentRoom).ToArray()
                                 : deployableAlternates.Take(1).ToArray();
-                        results[index] = BattlePlanner.PlanCore(source, keys.Key, branchOptions, null, cancellationToken, true, earlyStop,
-                            tryBossTargetAlternate: tryBossTargetAlternate, secondaryDeploymentRooms: secondaryRooms,
-                            includeSharedBaselines: index == 0, nonChampionDeploymentRooms: nonChampionRooms);
                     }
+                    else if (openingDeployment)
+                    {
+                        // 3..8 workers on Turn 0: fan out all floor x formation
+                        // seeds concurrently, then partition root Beam branches
+                        // disjointly across all workers with zero overlap.
+                        beamPartIdx = index;
+                        beamPartStride = count;
+                        int[] carryOrder = deployableAlternates.Skip(1)
+                            .Append(options.PreferredDeploymentRoom)
+                            .Concat(deployableAlternates.Take(1)).Distinct().ToArray();
+                        if (index < allOpeningFloors.Length)
+                        {
+                            branchRoom = allOpeningFloors[index];
+                            branchTactical = splitOpeningFloors || index > 0 || options.UseTacticalSeed;
+                            if (index == 0 && count == 3 && tryNonChampionOpening)
+                                nonChampionRooms = carryOrder.Take(2).ToArray();
+                            else if (index == 2 && count == 3 && tryNonChampionOpening)
+                                nonChampionRooms = carryOrder.Skip(2).ToArray();
+                        }
+                        else if (tryNonChampionOpening && index - allOpeningFloors.Length < carryOrder.Length)
+                        {
+                            int carryIdx = index - allOpeningFloors.Length;
+                            branchRoom = carryOrder[carryIdx];
+                            branchTactical = true;
+                            primaryPrioritizeChampion = false;
+                            if (index == count - 1 && carryIdx + 1 < carryOrder.Length)
+                                nonChampionRooms = carryOrder.Skip(carryIdx + 1).ToArray();
+                        }
+                        else
+                        {
+                            branchRoom = allOpeningFloors[index % allOpeningFloors.Length];
+                            branchTactical = true;
+                            primaryPrioritizeChampion = !tryNonChampionOpening || index % 2 == 0;
+                            skipPrimarySeed = true;
+                        }
+                    }
+                    else
+                    {
+                        // 3..8 workers mid-battle: diversify seeds across floor,
+                        // boss-target, and carry-focused priorities, and partition
+                        // root Beam branches disjointly across all Beam workers.
+                        beamPartIdx = exploreTerminalRoutes && index > 1 ? index - 1 : index;
+                        beamPartStride = beamWorkerCount;
+                        if (index == 0)
+                        {
+                            branchRoom = options.PreferredDeploymentRoom;
+                            branchTactical = options.UseTacticalSeed;
+                        }
+                        else if (index == 1)
+                        {
+                            branchRoom = rooms.Length == 0 ? options.PreferredDeploymentRoom : rooms[0];
+                            branchTactical = !options.UseTacticalSeed;
+                            tryBossTargetAlternate = !options.UseTacticalSeed &&
+                                options.SearchToBattleEnd && options.AllowShorterHorizon && source.Spawn.Turn > 0 &&
+                                !source.Spawn.Looping && source.Spawn.Waves.Count - source.Spawn.Phase is 1 or 2;
+                        }
+                        else if (index == 2)
+                        {
+                            branchRoom = options.PreferredDeploymentRoom;
+                            branchTactical = true;
+                            primaryPrioritizeChampion = false;
+                        }
+                        else if (index == 3)
+                        {
+                            branchRoom = rooms.Length > 1 ? rooms[1] : rooms.Length > 0 ? rooms[0] : options.PreferredDeploymentRoom;
+                            branchTactical = true;
+                        }
+                        else
+                        {
+                            branchRoom = index % 2 == 0 ? options.PreferredDeploymentRoom :
+                                (rooms.Length > 0 ? rooms[(index / 2) % rooms.Length] : options.PreferredDeploymentRoom);
+                            branchTactical = true;
+                            primaryPrioritizeChampion = index % 2 == 0;
+                            skipPrimarySeed = true;
+                        }
+                    }
+
+                    var branchOptions = new BattlePlannerOptions(
+                        workerNodes, options.MaxTurns, options.BeamWidth, options.MaxActionsPerTurn,
+                        remaining > TimeSpan.Zero ? remaining : TimeSpan.FromTicks(1),
+                        branchRoom, branchTactical, options.AllowShorterHorizon, options.SearchToBattleEnd,
+                        options.MaxSteps, earlyStop != null);
+                    using var keys = new BattleStateKeys();
+                    results[index] = BattlePlanner.PlanCore(source, keys.Key, branchOptions, null, cancellationToken, true, earlyStop,
+                        tryBossTargetAlternate: tryBossTargetAlternate, secondaryDeploymentRooms: secondaryRooms,
+                        includeSharedBaselines: index == 0, nonChampionDeploymentRooms: nonChampionRooms,
+                        primaryPrioritizeChampion: primaryPrioritizeChampion,
+                        beamPartitionIndex: beamPartIdx, beamPartitionStride: beamPartStride,
+                        skipPrimarySeed: skipPrimarySeed, onWinningIncumbent: reportWin);
                 }
                 catch (Exception error) { errors[index] = error; }
                 finally { thread.Priority = priority; }
             }
+
             // Only the background coordinator joins. The UI session polls its
             // task, cancels stale generations and never waits for these threads.
-            Thread? helper = null;
-            if (count > 1)
+            Thread[]? helpers = count > 1 ? new Thread[count - 1] : null;
+            if (helpers != null)
             {
-                helper = new Thread(() => Run(1)) { IsBackground = true, Name = "Poju search alternative" };
-                helper.Start();
+                for (int i = 1; i < count; i++)
+                {
+                    int workerIndex = i;
+                    var helper = new Thread(() => Run(workerIndex))
+                    {
+                        IsBackground = true,
+                        Name = "Poju search worker " + workerIndex
+                    };
+                    helpers[i - 1] = helper;
+                    helper.Start();
+                }
             }
             try { Run(0); }
-            finally { helper?.Join(); }
+            finally
+            {
+                if (helpers != null)
+                    for (int i = 0; i < helpers.Length; i++)
+                        helpers[i].Join();
+            }
             Exception[] failures = errors.Where(error => error != null).Cast<Exception>().ToArray();
             if (failures.Length > 0) throw new AggregateException("Background battle search failed.", failures);
             BattlePlanResult best = SelectBest(results);
@@ -137,7 +279,7 @@ namespace MonsterTrain2Poju.Model
                 stoppedEarly: exact.StoppedEarly, pyreHealthUpperBound: earlyStop?.PyreHealthUpperBound);
         }
 
-        internal static BattlePlanResult SelectBest(System.Collections.Generic.IEnumerable<BattlePlanResult> results) =>
+        internal static BattlePlanResult SelectBest(IEnumerable<BattlePlanResult> results) =>
             results.OrderByDescending(result => result.CompletedHorizon || result.UsedShorterHorizon)
                 // A terminal win is comparable by Pyre health. Partial whole-
                 // battle forecasts must first see equally far: an earlier state
