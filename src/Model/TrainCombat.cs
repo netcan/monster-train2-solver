@@ -609,6 +609,10 @@ namespace MonsterTrain2Poju.Model
                         destroyedRoomIndexes: destroyedRooms);
                 rooms = destroyed.State!.Rooms.Select(room => room.Units.ToList()).ToArray();
                 movementContext = destroyed.State.Context;
+                // Death callbacks can refocus the floor that relentless just destroyed.
+                if (movementContext?.QueryFrame?.SelectedRoomIndex == floor && !source.Rooms[floor].Preview)
+                    movementContext = movementContext.WithQueryFrame(
+                        movementContext.QueryFrame.With(selectedRoomIndex: destruction.Key));
             }
             bool publishHivemind = infestedMovement || ordinaryMovement && HivemindTurnUpgrade.PublishesAtAscension(source);
             RoomCombatState[] next = source.Rooms.Select((room, index) =>

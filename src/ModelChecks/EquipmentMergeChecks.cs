@@ -4,6 +4,22 @@ using MonsterTrain2Poju.Model;
 
 internal static class EquipmentMergeChecks
 {
+    internal static void Frostpiercer(FixtureValue fixture)
+    {
+        var root = fixture.GetProperty("Root").Deserialize<BattleTurnState>()!;
+        var cards = root.Spawn.Train.Context!.Cards;
+        var merge = cards.Draw.Concat(cards.Hand).Select(card => root.Spawn.Train.Context!.FindCard(card.InstanceId)?.Permanent.MergedEquipment)
+            .Single(state => state?.Sources[0].Definition.AssetKey == "Frostpiercer")!;
+        var upgrades = merge.Sources[0].Definition.Equipment!.Upgrades;
+        Require(merge.Validate() == null &&
+            new MergedEquipmentState(merge.Sources.Reverse().ToArray()).Validate() == null &&
+            !MergedEquipmentState.SupportedTriggers(upgrades.Concat(upgrades)),
+            "Expected a single attack trigger in either source order, never two.");
+        var turn = BattleTurnModel.EndTurn(root);
+        Require(turn.Supported, turn.UnsupportedReason ?? "Deployment unsupported.");
+        Console.WriteLine("MERGED-FROSTPIERCER PASS");
+    }
+
     private const string OutputId = "71d29f23-3ce3-468b-9ca9-61a681d9370a";
     internal static PlayCardAction? Choose(BattleTurnState source, int[] spells, int[] inputs, int[] units)
     {

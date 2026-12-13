@@ -5,6 +5,20 @@ using MonsterTrain2Poju.Model;
 
 internal static class AthaneSummonChecks
 {
+    internal static void RelentlessFocus(FixtureValue fixture)
+    {
+        var row = fixture.GetProperty("Turns")[7];
+        var before = row.GetProperty("Before").Deserialize<BattleTurnState>()!;
+        var actual = row.GetProperty("Actual").Deserialize<BattleTurnState>()!;
+        var result = BattleTurnModel.EndTurn(before);
+        Require(result.Supported, result.UnsupportedReason ?? "Unsupported Athane turn.");
+        Require(actual.SelectedRoom == 1 && result.State!.SelectedRoom == actual.SelectedRoom,
+            $"Expected focus on middle floor, got {result.State!.SelectedRoom}.");
+        Require(NativeBranchObservationChecks.Key(result.State!) == NativeBranchObservationChecks.Key(actual),
+            "Relentless successor differs from native.");
+        Console.WriteLine("ATHANE-RELENTLESS-FOCUS PASS");
+    }
+
     internal const string Reason = "Triggered enemy birth requires its calibrated original Fleshweaver mini definition.";
     internal static void Native(FixtureValue source, FixtureValue? replay = null)
     {

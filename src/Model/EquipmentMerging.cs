@@ -28,10 +28,18 @@ namespace MonsterTrain2Poju.Model
             source.Definition.Effects[0].Target != "DropTargetCharacter" || !source.Definition.Effects[0].AllowPlayer || source.Definition.Effects[0].AllowEnemy ||
             source.Definition.ExternalInteractions.Count > 0 || source.Definition.OnCastEffects.Count > 0 ||
             source.Definition.OnUnplayedNegativeEffects.Count > 0 ||
-            source.Definition.Equipment.Upgrades.Any(upgrade => upgrade.TriggerUpgrades?.Count > 0 || upgrade.AbilityUpgrade != null)) ||
+            source.Definition.Equipment.Upgrades.Any(upgrade => upgrade.AbilityUpgrade != null)) ||
+            !SupportedTriggers(Sources.SelectMany(source => source.Definition.Equipment!.Upgrades)) ||
             Sources.Select(source => source.CardId).Distinct().Count() != 2 ||
             Sources.Select(source => source.Definition.DataId).Distinct().Count() != 2
             ? "Uncalibrated merged equipment source payloads or identities." : null;
+        // A single trigger has no cross-source ordering dependency.
+        internal static bool SupportedTriggers(IEnumerable<CardUpgradeModifier> upgrades) =>
+            upgrades.SelectMany(upgrade => upgrade.TriggerUpgrades ?? Array.Empty<CombatTrigger>()).ToArray()
+            is [] or [{ Kind: "OnAttackingBeforeDamage", Once: false, FireCount: 1, Conditions: null,
+                Effects: [{ Type: "CardEffectAddStatusEffectPerLastAttackDamage", Value: 2,
+                    Action: { Type: "AddStatus", Target: "LastAttackedCharacter", Statuses: [{ Id: "poison", Stacks: 1 }] } }] }];
+
         internal CardPlayRule Resolve(CardPlayRule original)
         {
             bool dropSeen = false;
@@ -126,7 +134,6 @@ namespace MonsterTrain2Poju.Model
                 if (raw == null || raw.Equipment == null || raw.Effects.Count != 1 || raw.Effects[0].Type != "AttachEquipment" ||
                     raw.ExternalInteractions.Count > 0 || raw.OnCastEffects.Count > 0 || raw.OnUnplayedNegativeEffects.Count > 0 ||
                     raw.HandDiscardInteractions.Count > 0 || raw.HandConsumeInteractions.Count > 0 || raw.Equipment.ReturnToHand ||
-                    raw.Equipment.Upgrades.Any(upgrade => upgrade.TriggerUpgrades?.Count > 0 || upgrade.AbilityUpgrade != null) ||
                     card.Permanent.MergedEquipment != null || card.MaskDescriptor!.BaseTraits.Count > 0 ||
                     card.MaskDescriptor.PermanentReplacements.Count > 0 || card.MaskDescriptor.TemporaryTraits.Count > 0 ||
                     card.MaskDescriptor.PermanentGraft || card.Permanent.PersistentHealth != 0 ||

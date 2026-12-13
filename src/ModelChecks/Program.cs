@@ -1,5 +1,11 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
+if (args.Length is 2 or 3 && args[0] == "--improve-winning-turn-only")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    WinningTurnChecks.Run(fixture.RootElement, args.ElementAtOrDefault(2));
+    return;
+}
 if (args.Length == 2 && args[0] == "--original-endless-loop2-advisor-first-end-turn-only")
 {
     using var archive = ModelJson.ReadFixture(args[1]);
@@ -4597,6 +4603,18 @@ if (args.Length == 4 && args[0] == "--player-cael-pair-only")
     return;
 }
 
+if (args.Length == 2 && args[0] == "--athane-relentless-focus-only")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    AthaneSummonChecks.RelentlessFocus(fixture.RootElement);
+    return;
+}
+if (args.Length == 2 && args[0] == "--merged-frostpiercer-only")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    EquipmentMergeChecks.Frostpiercer(fixture.RootElement);
+    return;
+}
 if (args.Length == 2 && args[0] == "--cael-shield-rank-ten-only")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

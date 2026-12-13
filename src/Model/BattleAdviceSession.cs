@@ -29,6 +29,11 @@ namespace MonsterTrain2Poju.Model
         internal VerifiedAdviceContinuation? Continuation { get; }
         internal Dictionary<string, SelectionAdviceReuse.Result> SelectionCache { get; }
         private readonly long requestedAt;
+        internal long RequestedAt => requestedAt;
+        internal BattleAdvice AsProgressive() => new BattleAdvice(Root, RootKey, Plan, CaptureElapsed,
+            QueueElapsed, VerificationElapsed, requestedAt, Continuation, ReusedWinningContinuation,
+            ReusedSelection, ReusedContinuation, PreparationElapsed, SelectionCache, ReuseCheckElapsed,
+            isProgressive: true);
         public TimeSpan ResponseElapsed => CaptureElapsed + PreparationElapsed + Since(requestedAt);
         internal static TimeSpan Since(long timestamp) => TimeSpan.FromSeconds(
             (Stopwatch.GetTimestamp() - timestamp) / (double)Stopwatch.Frequency);
@@ -118,6 +123,7 @@ namespace MonsterTrain2Poju.Model
         private VerifiedAdviceContinuation? continuation;
         private Task<BattleAdvice>? worker;
         private BattleAdvice? workerProgressive;
+        private readonly bool improveWinningTurns;
         private CancellationTokenSource? cancellation;
         private BattleTurnState? pending;
         private BattleTurnState? observed;
@@ -210,11 +216,13 @@ namespace MonsterTrain2Poju.Model
 
         internal BattleAdviceSession(Func<BattleTurnState, string, CancellationToken, Action<VerifiedSearchOutput>?, VerifiedSearchOutput> verifiedSearch,
             int? endlessActionFloor = null,
-            Func<BattleAdvice, IReadOnlyList<SelectionAdviceReuse.Observation>, BattleTurnState, string, CancellationToken, DaemonReuseResult>? daemonReuse = null)
+            Func<BattleAdvice, IReadOnlyList<SelectionAdviceReuse.Observation>, BattleTurnState, string, CancellationToken, DaemonReuseResult>? daemonReuse = null,
+            bool improveWinningTurns = false)
             : this((root, token) => verifiedSearch(root, string.Empty, token, null).Plan, Verify)
         {
             this.verifiedSearch = verifiedSearch ?? throw new ArgumentNullException(nameof(verifiedSearch));
             this.daemonReuse = daemonReuse;
+            this.improveWinningTurns = improveWinningTurns;
             retainPlans = true;
             this.endlessActionFloor = endlessActionFloor;
         }
@@ -603,14 +611,55 @@ namespace MonsterTrain2Poju.Model
                     }
                     verification.Stop();
                     token.ThrowIfCancellationRequested();
-                    return new BattleAdvice(root, key, plan, captureElapsed, queued, verification.Elapsed, requestedAt,
+                    var reused = new BattleAdvice(root, key, plan, captureElapsed, queued, verification.Elapsed, requestedAt,
                         proof, reusedWinningContinuation: matched?.IsWinning == true, reusedSelection: reusedSelection,
                         reusedContinuation: matched != null, preparationElapsed: preparationElapsed,
                         selectionCache: reusedSelection || keepSelectionCache || matched != null && retained != null && matched.SamePosition(retained)
                             ? candidate?.SelectionCache : null, reuseCheckElapsed: reuseCheckElapsed,
                         currentActionOnly: currentActionOnly);
+                    if (improveWinningTurns && matched?.IsWinning == true && candidate != null &&
+                        root.Spawn.Turn > candidate.Root.Spawn.Turn && Pyre(root) > Pyre(plan.State))
+                        return ImproveWinningTurn(reused, token);
+                    return reused;
                 });
             }
+        }
+
+        private static int Pyre(BattleTurnState state) => state.Spawn.Train.Rooms
+            .SelectMany(room => room.Units).FirstOrDefault(unit => unit.IsPyre)?.Health ?? 0;
+
+        private BattleAdvice ImproveWinningTurn(BattleAdvice reused, CancellationToken token)
+        {
+            var best = reused;
+            int health = Pyre(best.Plan.State);
+            var gate = new object();
+            Volatile.Write(ref workerProgressive, reused.AsProgressive());
+            Interlocked.Increment(ref searchCount);
+            void Consider(VerifiedSearchOutput output)
+            {
+                if (token.IsCancellationRequested || output.Plan.Outcome != RoomOutcome.BattleWon) return;
+                int hp = Pyre(output.Plan.State);
+                lock (gate)
+                {
+                    if (hp <= health) return;
+                    var proof = output.AlreadyVerified ? output.Continuation :
+                        VerifyAndRetain(reused.Root, output.Plan, true, token, verifiedRootKey: reused.RootKey);
+                    if (proof == null || token.IsCancellationRequested) return;
+                    health = hp;
+                    best = new BattleAdvice(reused.Root, reused.RootKey, output.Plan, reused.CaptureElapsed,
+                        reused.QueueElapsed, reused.ReuseCheckElapsed + output.VerificationElapsed, reused.RequestedAt, proof,
+                        preparationElapsed: reused.PreparationElapsed, reuseCheckElapsed: reused.ReuseCheckElapsed);
+                    Volatile.Write(ref workerProgressive, best.AsProgressive());
+                }
+            }
+            try { Consider(verifiedSearch!(reused.Root, reused.RootKey, token, Consider)); }
+            catch (Exception error) when (!token.IsCancellationRequested)
+            {
+                // Optional refinement must never discard the already verified continuation.
+                Trace.TraceWarning("Winning turn refinement failed: " + error.Message);
+            }
+            token.ThrowIfCancellationRequested();
+            return best;
         }
 
         internal static void Verify(BattleTurnState root, BattlePlanResult plan) => VerifyAndRetain(root, plan, false);

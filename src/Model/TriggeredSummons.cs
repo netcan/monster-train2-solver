@@ -135,7 +135,9 @@ namespace MonsterTrain2Poju.Model
         }
 
         private static bool KnownAthaneRock(SummonUnitDefinition unit) =>
-            unit.HeroDefinition is { Ascends: false, Loops: false, CompanionBoss: false, BirthStats: null,
+            // Authored stats stay fixed. ValidateBirthStats checks the captured covenant origins below.
+            unit.HeroDefinition is { Ascends: false, Loops: false, CompanionBoss: false,
+                BirthStats: null or { Attack: 0, Health: 150 },
                 Unit: { Id: 0, AssetKey: "SpikyRockT3_Chosen_Boss_BasicNonAttack", Team: CombatTeam.Enemy,
                     BaseAttack: 0, Attack: 0, Health: 250, MaxHealth: 250, CanAttack: false, IsBoss: false,
                     EndsBattleOnDeath: false, SpawnerCardId: 0, Size: 3, Modifiers.Upgrades.Count: 0,
