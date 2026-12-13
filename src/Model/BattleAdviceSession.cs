@@ -25,6 +25,7 @@ namespace MonsterTrain2Poju.Model
         public bool ReusedSelection { get; }
         public bool CurrentActionOnly { get; }
         public bool IsProgressive { get; }
+        public string? ReuseMissReason { get; }
         internal VerifiedAdviceContinuation? Continuation { get; }
         internal Dictionary<string, SelectionAdviceReuse.Result> SelectionCache { get; }
         private readonly long requestedAt;
@@ -36,7 +37,7 @@ namespace MonsterTrain2Poju.Model
             VerifiedAdviceContinuation? continuation = null, bool reusedWinningContinuation = false, bool reusedSelection = false,
             bool reusedContinuation = false, TimeSpan preparationElapsed = default,
             Dictionary<string, SelectionAdviceReuse.Result>? selectionCache = null, TimeSpan reuseCheckElapsed = default,
-            bool currentActionOnly = false, bool isProgressive = false)
+            bool currentActionOnly = false, bool isProgressive = false, string? reuseMissReason = null)
         {
             Root = root; RootKey = key; Plan = plan; CaptureElapsed = captureElapsed;
             PreparationElapsed = preparationElapsed;
@@ -47,6 +48,7 @@ namespace MonsterTrain2Poju.Model
             ReusedSelection = reusedSelection;
             CurrentActionOnly = currentActionOnly;
             IsProgressive = isProgressive;
+            ReuseMissReason = reuseMissReason;
             SelectionCache = selectionCache ?? new Dictionary<string, SelectionAdviceReuse.Result>(StringComparer.Ordinal);
         }
     }
@@ -79,16 +81,22 @@ namespace MonsterTrain2Poju.Model
         internal VerifiedAdviceContinuation? Continuation { get; }
         internal bool ReusedSelection { get; }
         internal bool SamePosition { get; }
+        internal string? MissReason { get; }
 
         private DaemonReuseResult(DaemonReuseStatus status, BattlePlanResult? plan = null,
-            VerifiedAdviceContinuation? continuation = null, bool reusedSelection = false, bool samePosition = false)
+            VerifiedAdviceContinuation? continuation = null, bool reusedSelection = false, bool samePosition = false,
+            string? missReason = null)
         {
             Status = status;
             Plan = plan;
             Continuation = continuation;
             ReusedSelection = reusedSelection;
             SamePosition = samePosition;
+            MissReason = missReason;
         }
+
+        internal static DaemonReuseResult Missed(string? reason) =>
+            string.IsNullOrEmpty(reason) ? Miss : new DaemonReuseResult(DaemonReuseStatus.Miss, missReason: reason);
 
         internal static DaemonReuseResult Matched(BattlePlanResult plan, VerifiedAdviceContinuation continuation,
             bool reusedSelection, bool samePosition) =>
@@ -254,7 +262,9 @@ namespace MonsterTrain2Poju.Model
             if (fullStateKey != currentKey)
             {
                 observationVersion++;
-                bool browsing = sameBattle ?? (observed != null && SelectionAdviceReuse.SameBattle(observed, state));
+                bool browsing = sameBattle ?? (observed != null && (SelectionAdviceReuse.SameBattle(observed, state) ||
+                    (PreviewContinuationReuse.HasPreviewOnlyDeltaCandidate(observed, state) &&
+                     PreviewContinuationReuse.MatchesPreviewNormalized(observed, state, ignoreRoomSelection: true))));
                 if (Current is { CurrentActionOnly: false }) reusable = Current;
                 else if (Progressive is { CurrentActionOnly: false }) { reusable = Progressive; continuation = Progressive.Continuation; }
                 if (!browsing) { generation++; cancellation?.Cancel(); }
@@ -328,6 +338,7 @@ namespace MonsterTrain2Poju.Model
                         {
                             Progressive = null;
                             reusable = advice.CurrentActionOnly ? null : advice;
+                            continuation = advice.CurrentActionOnly ? null : advice.Continuation;
                             reuseObservations.RemoveRange(0, workerObservationCount);
                             pending = observed; pendingKey = currentKey;
                         }
@@ -413,6 +424,7 @@ namespace MonsterTrain2Poju.Model
                     // 2. Offload full continuation/selection/preview verification and replay
                     // to the warm .NET 8 daemon when available and consistent with retained.
                     bool resolvedByDaemon = false;
+                    string? reuseMissReason = candidate == null ? null : exhaustedTurn ? "exhausted-turn" : null;
                     if (matched == null && !reusedSelection && candidate != null && !exhaustedTurn &&
                         retainPlans && daemonReuse != null &&
                         (retained == null || ReferenceEquals(retained, candidate.Continuation)))
@@ -438,6 +450,7 @@ namespace MonsterTrain2Poju.Model
                         else if (daemonResult.Status == DaemonReuseStatus.Miss)
                         {
                             resolvedByDaemon = true;
+                            reuseMissReason = daemonResult.MissReason ?? "daemon-miss";
                         }
                     }
 
@@ -455,7 +468,7 @@ namespace MonsterTrain2Poju.Model
                             SelectionAdviceReuse.TryRebase(candidate, root, retainPlans, token, out plan, out proof,
                                 verifiedRootKey: key, assumedSameBattle: true);
                         if (matched == null && !reusedSelection && candidate != null && !exhaustedTurn && retainPlans)
-                            matched = PreviewContinuationReuse.TryMatchAndReplay(candidate, observations, root, key, token);
+                            matched = PreviewContinuationReuse.TryMatchAndReplay(candidate, observations, root, key, token, out reuseMissReason);
                     }
                     verification.Stop();
                     TimeSpan reuseCheckElapsed = verification.Elapsed;
@@ -586,7 +599,7 @@ namespace MonsterTrain2Poju.Model
                             proof, reusedWinningContinuation: false, reusedSelection: false,
                             reusedContinuation: false, preparationElapsed: preparationElapsed,
                             selectionCache: null, reuseCheckElapsed: reuseCheckElapsed,
-                            currentActionOnly: currentActionOnly);
+                            currentActionOnly: currentActionOnly, reuseMissReason: reuseMissReason);
                     }
                     verification.Stop();
                     token.ThrowIfCancellationRequested();

@@ -752,7 +752,8 @@ namespace MonsterTrain2Poju.Probe
                     " duplicates=" + displayed.Plan.DuplicateStates + " beamPruned=" + displayed.Plan.BeamPruned +
                     " backend=" + (dotNetPlanner?.IsAvailable == true ? "dotnet8" : "in-process") +
                     " source=" + (displayed.ReusedSelection ? "floor-browse" : displayed.ReusedWinningContinuation ? "verified-continuation" :
-                        displayed.ReusedContinuation ? "verified-plan" : "search"));
+                        displayed.ReusedContinuation ? "verified-plan" : "search") +
+                    (string.IsNullOrEmpty(displayed.ReuseMissReason) ? "" : " reuseMiss=" + displayed.ReuseMissReason));
                 if (!playerSession && !screenshotTaken && Environment.GetEnvironmentVariable("MT2_ADVISOR_SCREENSHOT") == "1")
                 {
                     CapturePanel(); screenshotTaken = true;

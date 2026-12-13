@@ -193,9 +193,16 @@ namespace MonsterTrain2Poju.Probe
                     ? new UnitSpawnPointState(point.UnitId, null, null, point.OuterBoss, point.SpawnedInPreview) : point).ToArray();
             var coroutineCopies = coroutineReferences.SelectMany(point => new[] { point.Current, point.LastKnown })
                 .Where(point => point?.PreviewCopyId != null).Select(point => point!.PreviewCopyId!.Value).ToHashSet();
+            UnitSpawnPointState[] canonicalReferences = references.Select(point => active.Contains(point.UnitId) ? point :
+                new UnitSpawnPointState(point.UnitId, null, null, point.OuterBoss, point.SpawnedInPreview)).ToArray();
+            var canonicalCopies = canonicalReferences.SelectMany(point => new[] { point.Current, point.LastKnown })
+                .Where(point => point?.PreviewCopyId != null).Select(point => point!.PreviewCopyId!.Value).ToHashSet();
+            SpawnPointGroupState[] canonicalGroups = canonicalCopies.Count == 0
+                ? decisionGroups
+                : decisionGroups.Concat(raw.Groups.Where(group => group.PreviewCopyId.HasValue &&
+                    canonicalCopies.Contains(group.PreviewCopyId.Value))).ToArray();
             var canonical = trace.CanonicalDecisionCapture
-                ? new BattleSpawnPoints(decisionGroups, references.Select(point => active.Contains(point.UnitId) ? point :
-                    new UnitSpawnPointState(point.UnitId, null, null, point.OuterBoss, point.SpawnedInPreview)).ToArray(), copies.Count + 1)
+                ? new BattleSpawnPoints(canonicalGroups, canonicalReferences, copies.Count + 1)
                 // StopCombat unwinds room/train iterators before the decision frame.
                 // Preserve real corpse pointers; keep the existing logical retirement
                 // of terminal enemies and destroyed preview births at this boundary.

@@ -90,20 +90,27 @@ namespace MonsterTrain2Poju.Probe
 
         internal void Hide()
         {
+            Authorized = false; AdvisedCard = null; ActorUnit = null; ActivatorRoomIndex = null;
+            RoomIndex = -1; PlayerPosition = -1; TargetUnit = null;
+            HideVisuals();
+        }
+
+        private void HideVisuals()
+        {
             Shown = false; SlotShown = false; SlotAligned = false; ShownRoomIndex = -1;
             if (root != null) root.SetActive(false);
         }
 
-        private void OnDisable() => Hide();
+        private void OnDisable() => HideVisuals();
         private void OnDestroy() { if (root != null) Destroy(root); }
         private void LateUpdate() => Refresh();
 
         internal bool Refresh()
         {
             bool abilityMode = AdvisedCard == null && (ActorUnit != null || ActivatorRoomIndex.HasValue);
-            if (!Authorized || (AdvisedCard == null && !abilityMode) || RoomIndex < 0 || Layer == null) { Hide(); return false; }
+            if (!Authorized || (AdvisedCard == null && !abilityMode) || RoomIndex < 0 || Layer == null) { HideVisuals(); return false; }
             AllGameManagers? managers = AllGameManagers.Instance;
-            if (managers == null) { Hide(); return false; }
+            if (managers == null) { HideVisuals(); return false; }
             HandUI? handUi = managers.GetHandUI();
             if (!abilityMode)
             {
@@ -112,7 +119,7 @@ namespace MonsterTrain2Poju.Probe
                 CardState? selected = null;
                 try { selected = selection?.GetFocusedOrSelectedCardState(); } catch { }
                 if (selection == null || !selection.IsCardSelected() || !ReferenceEquals(selected, AdvisedCard))
-                { Hide(); return false; }
+                { HideVisuals(); return false; }
             }
             else if (ActorUnit != null)
             {
@@ -122,7 +129,7 @@ namespace MonsterTrain2Poju.Probe
                 try { selectedActor = abilitySel != null ? UnitAbilityCurrentCharacterField?.GetValue(abilitySel) as CharacterState : null; } catch { }
                 if (abilitySel == null || !abilitySel.IsCardSelected() ||
                     (selectedActor != null && !ReferenceEquals(selectedActor, ActorUnit)))
-                { Hide(); return false; }
+                { HideVisuals(); return false; }
             }
             else
             {
@@ -132,19 +139,19 @@ namespace MonsterTrain2Poju.Probe
                 try { owner = roomSel != null ? RoomAbilityOwnerField?.GetValue(roomSel) as RoomState : null; } catch { }
                 if (roomSel == null || !roomSel.IsCardSelected() ||
                     (owner != null && ActivatorRoomIndex.HasValue && owner.GetRoomIndex() != ActivatorRoomIndex.Value))
-                { Hide(); return false; }
+                { HideVisuals(); return false; }
             }
             RoomManager? rooms = managers.GetRoomManager();
             RoomState? room = rooms?.GetRoom(RoomIndex);
-            if (rooms == null || room == null) { Hide(); return false; }
+            if (rooms == null || room == null) { HideVisuals(); return false; }
             Camera? camera = null;
             try { camera = rooms.GetRoomUI()?.GameCamera?.mainCamera; } catch { }
             if (camera == null) camera = Camera.main;
-            if (camera == null) { Hide(); return false; }
+            if (camera == null) { HideVisuals(); return false; }
             Bounds bounds = default;
-            if (!rooms.GetRoomBounds(RoomIndex, ref bounds)) { Hide(); return false; }
+            if (!rooms.GetRoomBounds(RoomIndex, ref bounds)) { HideVisuals(); return false; }
             if (!AdvisorGuidanceGeometry.TryProjectWorldBounds(camera, bounds, Layer, .15f, 8f, out Rect band))
-            { Hide(); return false; }
+            { HideVisuals(); return false; }
             EnsureVisuals();
 
             bool slot = false;

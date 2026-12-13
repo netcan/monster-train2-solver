@@ -28,7 +28,10 @@ namespace MonsterTrain2Poju.Model
             ThreadId = Thread.CurrentThread.ManagedThreadId;
             using var keys = new BattleStateKeys();
             RootKey = keys.Key(root);
-            SameBattle = previous != null && (RootKey == previousKey || SelectionAdviceReuse.SameBattle(previous, root));
+            SameBattle = previous != null && (RootKey == previousKey ||
+                SelectionAdviceReuse.SameBattle(previous, root) ||
+                (PreviewContinuationReuse.HasPreviewOnlyDeltaCandidate(previous, root) &&
+                 PreviewContinuationReuse.MatchesPreviewNormalized(previous, root, ignoreRoomSelection: true)));
             Elapsed = timer.Elapsed;
         }
     }

@@ -112,6 +112,40 @@ internal static class PreviewContinuationChecks
             BattleAdviceSession.Verify(combatSummonHover, session.Current.Plan);
         }
 
+        // 4c. Hover-preview ghost arriving MID-SEARCH must NOT cancel the in-flight search;
+        // once the search finishes on the original root, the session rebases it onto the ghosted root.
+        {
+            BattleTurnState hoveredRoot = WithPreviewGhost(root, out _, advanceTestRng: true);
+            string hoveredRootKey = Key(hoveredRoot);
+            int calls = 0;
+            bool sawCancel = false;
+            using var entered = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            using var session = new BattleAdviceSession((state, token) =>
+            {
+                if (Interlocked.Increment(ref calls) != 1)
+                    throw new InvalidOperationException("Unexpected second search when hover ghost arrived mid-search.");
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+                sawCancel = token.IsCancellationRequested;
+                token.ThrowIfCancellationRequested();
+                return plan;
+            });
+            session.Observe(root, originalKey);
+            Require(entered.Wait(TimeSpan.FromSeconds(5)), "In-flight search did not start.");
+            long genBeforeHover = session.Generation;
+            PreparedBattleObservation preparedHover = session.PrepareObservationAsync(hoveredRoot).GetAwaiter().GetResult();
+            Require(preparedHover.SameBattle, "Pure hover-preview ghost was not classified as SameBattle.");
+            session.Observe(preparedHover);
+            Require(session.Generation == genBeforeHover, "Pure hover-preview ghost bumped generation mid-search.");
+            release.Set();
+            Pump(session, BattleAdviceStatus.Ready);
+            Require(!sawCancel && calls == 1 && session.Current != null && session.Current.RootKey == hoveredRootKey &&
+                session.Current.ReusedContinuation && session.Current.Plan.Steps.Count == steps.Length,
+                "In-flight search was cancelled or failed to rebase onto mid-search hover ghost.");
+            BattleAdviceSession.Verify(hoveredRoot, session.Current.Plan);
+        }
+
         // 5. Negative controls: gameplay/RNG/real-unit/live-preview divergences MUST NOT reuse.
         var badEnergy = Copy(hoveredStep1, energy: hoveredStep1.Energy + 1);
         BattleRngStream[] mutatedStreams = hoveredStep1.RngStreams.Select((stream, i) => i == 0

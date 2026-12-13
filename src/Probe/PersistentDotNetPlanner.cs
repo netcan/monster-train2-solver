@@ -339,7 +339,7 @@ namespace MonsterTrain2Poju.Probe
                     if (resp.Type == "miss")
                     {
                         consecutiveFailures = 0;
-                        return DaemonReuseResult.Miss;
+                        return DaemonReuseResult.Missed(resp.ReuseMissReason);
                     }
                     if (resp.Type == "error")
                     {

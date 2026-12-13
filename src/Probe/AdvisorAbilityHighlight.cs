@@ -77,45 +77,56 @@ namespace MonsterTrain2Poju.Probe
 
         internal void Hide()
         {
+            Authorized = false;
+            ActorUnit = null;
+            ActorRoomIndex = -1;
+            IsRoomAbility = false;
+            Caption = "";
+            HideVisuals();
+        }
+
+        private void HideVisuals()
+        {
             Shown = false;
             ShownRoomIndex = -1;
             OffscreenBanner = false;
             if (root != null) root.SetActive(false);
         }
 
-        private void OnDisable() => Hide();
+        private void OnDisable() => HideVisuals();
         private void OnDestroy() { if (root != null) Destroy(root); }
         private void LateUpdate() => Refresh();
 
         internal bool Refresh()
         {
-            if (!Authorized || Layer == null || (!IsRoomAbility && ActorUnit == null)) { Hide(); return false; }
+            if (!Authorized || Layer == null || (!IsRoomAbility && ActorUnit == null)) { HideVisuals(); return false; }
             AllGameManagers? managers = AllGameManagers.Instance;
             RoomManager? rooms = managers?.GetRoomManager();
-            if (managers == null || rooms == null) { Hide(); return false; }
+            if (managers == null || rooms == null) { HideVisuals(); return false; }
 
             HandUI? handUi = managers.GetHandUI();
-            if (IsAbilityAlreadySelected(handUi)) { Hide(); return false; }
+            if (IsAbilityAlreadySelected(handUi)) { HideVisuals(); return false; }
 
             int roomIndex = ActorRoomIndex;
             if (!IsRoomAbility && ActorUnit != null)
             {
                 try
                 {
-                    if (!ActorUnit.IsAlive || ActorUnit.IsDestroyed) { Hide(); return false; }
+                    if (!ActorUnit.IsAlive || ActorUnit.IsDestroyed || !ActorUnit.CanActivateUnitAbility())
+                    { HideVisuals(); return false; }
                     int liveRoom = ActorUnit.GetCurrentRoomIndex();
                     if (liveRoom >= 0) roomIndex = liveRoom;
                 }
-                catch { Hide(); return false; }
+                catch { HideVisuals(); return false; }
             }
-            if (roomIndex < 0) { Hide(); return false; }
+            if (roomIndex < 0) { HideVisuals(); return false; }
             RoomState? room = rooms.GetRoom(roomIndex);
-            if (room == null) { Hide(); return false; }
+            if (room == null) { HideVisuals(); return false; }
 
             Camera? camera = null;
             try { camera = rooms.GetRoomUI()?.GameCamera?.mainCamera; } catch { }
             if (camera == null) camera = Camera.main;
-            if (camera == null) { Hide(); return false; }
+            if (camera == null) { HideVisuals(); return false; }
 
             EnsureVisuals();
 

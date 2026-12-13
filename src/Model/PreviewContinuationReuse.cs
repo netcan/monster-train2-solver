@@ -20,18 +20,35 @@ namespace MonsterTrain2Poju.Model
             IReadOnlyList<SelectionAdviceReuse.Observation> observations, BattleTurnState actual,
             string verifiedRootKey, CancellationToken token, string? targetCoreLib = null,
             Action<string>? onFinalStateKey = null)
+            => TryMatchAndReplay(advice, observations, actual, verifiedRootKey, token, out _, targetCoreLib, onFinalStateKey);
+
+        internal static VerifiedAdviceContinuation? TryMatchAndReplay(BattleAdvice advice,
+            IReadOnlyList<SelectionAdviceReuse.Observation> observations, BattleTurnState actual,
+            string verifiedRootKey, CancellationToken token, out string? missReason, string? targetCoreLib = null,
+            Action<string>? onFinalStateKey = null)
         {
-            if (advice.Plan.Steps.Count == 0 || !VerifiedAdviceContinuation.CanRetain(advice.Plan)) return null;
-            return TryMatchAndReplay(advice, observations, actual, verifiedRootKey, token, refreshPreview: true, targetCoreLib, onFinalStateKey) ??
-                (observations.Any(observation => observation.Root == null)
-                    ? TryMatchAndReplay(advice, observations, actual, verifiedRootKey, token, refreshPreview: false, targetCoreLib, onFinalStateKey) : null);
+            missReason = null;
+            if (advice.Plan.Steps.Count == 0 || !VerifiedAdviceContinuation.CanRetain(advice.Plan))
+            { missReason = "unretainable"; return null; }
+            VerifiedAdviceContinuation? hit = TryMatchAndReplay(advice, observations, actual, verifiedRootKey, token,
+                refreshPreview: true, targetCoreLib, onFinalStateKey, out missReason);
+            if (hit != null) { missReason = null; return hit; }
+            if (observations.Any(observation => observation.Root == null))
+            {
+                hit = TryMatchAndReplay(advice, observations, actual, verifiedRootKey, token,
+                    refreshPreview: false, targetCoreLib, onFinalStateKey, out string? altReason);
+                if (hit != null) { missReason = null; return hit; }
+                missReason ??= altReason;
+            }
+            return null;
         }
 
         private static VerifiedAdviceContinuation? TryMatchAndReplay(BattleAdvice advice,
             IReadOnlyList<SelectionAdviceReuse.Observation> observations, BattleTurnState actual,
             string verifiedRootKey, CancellationToken token, bool refreshPreview, string? targetCoreLib,
-            Action<string>? onFinalStateKey)
+            Action<string>? onFinalStateKey, out string? missReason)
         {
+            missReason = null;
             BattleTurnState projected = advice.Root;
             int index = 0;
             BattleTurnState? lastMatched = null;
@@ -41,50 +58,97 @@ namespace MonsterTrain2Poju.Model
                 if (observation.Root != null)
                 {
                     if (ReferenceEquals(observation.Root, lastMatched)) continue;
-                    if (!AdvanceTo(observation.Root)) return null;
+                    if (!AdvanceTo(observation.Root, out missReason)) return null;
                     lastMatched = observation.Root;
                 }
                 else
                 {
                     BattleTurnResult selected = BattleTurnModel.SelectRoom(projected, observation.Room, refreshPreview);
-                    if (!selected.Supported) return null;
+                    if (!selected.Supported) { missReason = "obs-select-room"; return null; }
                     projected = selected.State!;
                     lastMatched = null;
                 }
             }
-            if (!ReferenceEquals(actual, lastMatched) && !AdvanceTo(actual)) return null;
-            return ReplayFromActual(advice.Plan, advice.Continuation, index, projected, actual, verifiedRootKey, token, targetCoreLib, onFinalStateKey);
+            if (!ReferenceEquals(actual, lastMatched) && !AdvanceTo(actual, out missReason)) return null;
+            VerifiedAdviceContinuation? replayed = ReplayFromActual(advice.Plan, advice.Continuation, index, projected, actual, verifiedRootKey, token, targetCoreLib, onFinalStateKey);
+            if (replayed == null) missReason = "replay-diverge@" + index;
+            return replayed;
 
-            bool AdvanceTo(BattleTurnState checkpoint)
+            bool AdvanceTo(BattleTurnState checkpoint, out string? reason)
             {
+                reason = null;
+                bool sawCompatible = false;
                 while (index < advice.Plan.Steps.Count)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (projected.Spawn.Turn > checkpoint.Spawn.Turn) return false;
-                    if (FastGameplayCompatible(projected, checkpoint) &&
-                        TryMatchState(projected, checkpoint, out BattleTurnState aligned))
+                    if (projected.Spawn.Turn > checkpoint.Spawn.Turn)
+                    { reason = sawCompatible ? "normalized-hash-diff" : "turn-behind"; return false; }
+                    if (FastGameplayCompatible(projected, checkpoint))
                     {
-                        projected = aligned;
-                        return true;
+                        sawCompatible = true;
+                        if (TryMatchState(projected, checkpoint, out BattleTurnState aligned))
+                        {
+                            projected = aligned;
+                            return true;
+                        }
                     }
                     BattleSearchStep step = advice.Plan.Steps[index++];
                     if (step.IsEndTurn)
                     {
-                        if (projected.Spawn.Turn == checkpoint.Spawn.Turn) return false;
+                        if (projected.Spawn.Turn == checkpoint.Spawn.Turn)
+                        { reason = sawCompatible ? "normalized-hash-diff" : DescribeGameplayMismatch(projected, checkpoint); return false; }
                         BattleTurnResult next = BattleTurnModel.EndTurn(projected, step.RelentlessDecisions);
-                        if (!next.Supported) return false;
+                        if (!next.Supported) { reason = "step-endturn-unsupported"; return false; }
                         projected = next.State!;
                     }
                     else
                     {
-                        if (step.Action == null) return false;
+                        if (step.Action == null) { reason = "step-action-null"; return false; }
                         BattleActionResult next = BattleActionModel.PlayCard(projected, step.Action);
-                        if (!next.Supported) return false;
+                        if (!next.Supported) { reason = "step-play-unsupported"; return false; }
                         projected = next.State!;
                     }
                 }
+                reason = sawCompatible ? "normalized-hash-diff" : "plan-exhausted";
                 return false;
             }
+        }
+
+        internal static bool HasPreviewOnlyDeltaCandidate(BattleTurnState left, BattleTurnState right)
+        {
+            if (!FastGameplayCompatible(left, right)) return false;
+            if (left.Spawn.NextUnitId != right.Spawn.NextUnitId || left.SelectedRoom != right.SelectedRoom) return true;
+            if (left.Spawn.Train.Context?.SpawnPoints?.NextPreviewCopyId != right.Spawn.Train.Context?.SpawnPoints?.NextPreviewCopyId)
+                return true;
+            if (left.RngStreams.Count == right.RngStreams.Count)
+            {
+                for (int i = 0; i < left.RngStreams.Count; i++)
+                {
+                    if (left.RngStreams[i].Name == "BattleTest" &&
+                        !left.RngStreams[i].State.Equals(right.RngStreams[i].State))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static string DescribeGameplayMismatch(BattleTurnState left, BattleTurnState right)
+        {
+            if (left.Spawn.Turn != right.Spawn.Turn) return $"turn({left.Spawn.Turn}!={right.Spawn.Turn})";
+            if (left.Energy != right.Energy) return $"energy({left.Energy}!={right.Energy})";
+            CombatContext? lc = left.Spawn.Train.Context, rc = right.Spawn.Train.Context;
+            if (lc != null && rc != null)
+            {
+                if (lc.Cards.Hand.Count != rc.Cards.Hand.Count) return $"hand({lc.Cards.Hand.Count}!={rc.Cards.Hand.Count})";
+                if (lc.Cards.Discard.Count != rc.Cards.Discard.Count) return $"discard({lc.Cards.Discard.Count}!={rc.Cards.Discard.Count})";
+                if (lc.Cards.Draw.Count != rc.Cards.Draw.Count) return $"draw({lc.Cards.Draw.Count}!={rc.Cards.Draw.Count})";
+            }
+            for (int r = 0; r < left.Spawn.Train.Rooms.Count && r < right.Spawn.Train.Rooms.Count; r++)
+            {
+                if (left.Spawn.Train.Rooms[r].Units.Count != right.Spawn.Train.Rooms[r].Units.Count)
+                    return $"units-r{r}({left.Spawn.Train.Rooms[r].Units.Count}!={right.Spawn.Train.Rooms[r].Units.Count})";
+            }
+            return "gameplay-diff";
         }
 
         internal static bool MatchesPreviewNormalized(BattleTurnState left, BattleTurnState right,

@@ -70,6 +70,7 @@ namespace MonsterTrain2Poju.Probe
             public bool PlannerFault { get; set; }
             public bool ReusedSelection { get; set; }
             public bool SamePosition { get; set; }
+            public string? ReuseMissReason { get; set; }
             public WirePlan? Plan { get; set; }
             public WireContinuation? Continuation { get; set; }
         }

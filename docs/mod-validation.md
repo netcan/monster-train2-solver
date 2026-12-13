@@ -2617,3 +2617,41 @@ O(1) 精确续算快路径 + `.NET 8` 守护进程续算卸载，在保持完整
 `a965c261...a3`），配置文件哈希未变（`72d3340b...0e`），回执
 `BepInEx/PojuBackups/DaemonReuseAndAbilityHighlight-20261213-164436/installation.json`。
 未跑 Mac 构建与全量千归档回归。
+
+## 技能高亮残留修复、部署预览拷贝组保留与搜中悬停防取消 · 0.2.452 · 2026-12-13
+
+针对 `0.2.451` 实机体验反馈与会话日志完成三项修复与可观测性增强：
+（1）拆分 `AdvisorAbilityHighlight`、`AdvisorGuidanceHighlight`、`AdvisorPlacementHighlight` 的
+`Hide()`（清除 `Authorized` 与全部目标引用后隐藏）与 `HideVisuals()`（供 `Refresh()`/`OnDisable()`
+瞬态隐藏，避免技能触发后因 `Authorized` 未清零在下一帧 `LateUpdate` 被重新点亮导致高亮残留），并在
+`AdvisorAbilityHighlight.Refresh()` 增加 `ActorUnit.CanActivateUnitAbility()` 守卫；
+（2）在 `BattleSpawnPointProbe.Capture` 的 `CanonicalDecisionCapture` 分支中，将存活单位仍引用的预览拷贝组一并并入
+`canonicalGroups`，修复重开战斗后部署阶段触发 `Uncaptured retained physical reference.` 的捕获失败，
+且当不存在此类引用时保持与旧版逐字节一致；
+（3）在 `PreparedBattleObservation` 与 `BattleAdviceSession.Observe` 接入
+`PreviewContinuationReuse.HasPreviewOnlyDeltaCandidate && MatchesPreviewNormalized(..., ignoreRoomSelection: true)`，
+在不放宽严格 `SelectionAdviceReuse.SameBattle` 语义的前提下避免搜中鼠标悬停/预览幽灵或 `BattleTest` RNG
+微小偏差取消正在进行的搜索；修复 `BattleAdviceSession.Poll()` 变基分支未同步 `continuation` 的问题；
+并将紧凑 `reuseMiss=...` 诊断字段贯通 `PreviewContinuationReuse` → `PojuPlannerWorker` IPC →
+`PersistentDotNetPlanner` → `BattleAdviceSession` → `POJU-ADVICE` 日志。
+
+离线回归：`Check-BattleAdvisor`（含新增 `PreviewContinuationChecks` 测试 `4c` 验证搜中悬停幽灵不取消搜索且顺利变基、
+`DOTNET-WORKER PASS`、`SUFFIX-REPAIR PASS` 与 3 组自然原生对）、`Check-OrdinaryAdvice`（`ORDINARY-ADVICE-FOCUSED PASS`）、
+`Check-DefaultAdvice -Case Keys`（`STATE-KEY PASS`）与 `--early-stop-only`（`EARLY-STOP PASS`）全绿。
+
+聚焦原生验收（worker3 实测 `0.2.452.0` Unity Mono ↔ `.NET 8.0.29` 零降级通信）：profile
+`.probe-runs/full-battle-units-spells-and-junk-20261213-194643-4d1eb1e1`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+四项失败计数全 0、`NativeSeconds=81.38`、Trace SHA-256
+`4bab582c2a63a03324ca36a11870fa2ae03688c7734e716ecc8645ef97ce5589`；
+`POJU-DOTNET-WORKER ready pid=90208 runtime=.NET 8.0.29`、
+`PLAYER-ADVISOR-GUIDANCE-PASS persistent=1 placement=1 deselect=1 raycasts=1 dim=1 projection=1 purity=1`、
+`PLAYER-ADVISOR-PRESENTATION-PASS reuse=22`、`ROLLING-REPLAY-PASS decisions=24 mode=rolling`、
+`DEPTH-PASS`、`FallbackOrUnavailableCount=0`。
+
+安装：2026-12-13 19:48:26（游戏未运行）备份 `0.2.451` 并安装 `0.2.452.0` 插件三 DLL 至
+`BepInEx/plugins/PojuAdvisor/`、6 个 `.NET 8` 守护进程文件至 `BepInEx/PojuAdvisor/worker/`
+（逐字节 SHA-256 校验一致，Advisor `ba303e75...99`、双边 Model `c33792fd...c7`、FixtureArchive
+`a8ed2680...62`、PojuPlannerWorker.exe `fa0d28e4...e9`），配置文件哈希未变（`b7276ff3...32`），回执
+`BepInEx/PojuBackups/AbilityHighlightAndHoverRebase-20261213-194825/installation.json`。
+未跑 Mac 构建与全量千归档回归。

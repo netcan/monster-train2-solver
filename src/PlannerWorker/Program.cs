@@ -305,15 +305,17 @@ namespace MonsterTrain2Poju.PlannerWorker
                     }
                 }
 
+                string? missReason = null;
                 if (proof == null && !reusedSelection)
                 {
                     matched = PreviewContinuationReuse.TryMatchAndReplay(cached, observations, actual, actualKey, token,
-                        targetCoreLib, onFinalStateKey: key => finalStateKey = key);
+                        out missReason, targetCoreLib, onFinalStateKey: key => finalStateKey = key);
                     if (matched != null)
                     {
                         samePosition = false;
                         plan = matched.Remaining();
                         proof = matched;
+                        missReason = null;
                     }
                 }
 
@@ -323,7 +325,8 @@ namespace MonsterTrain2Poju.PlannerWorker
                     Send(new PlannerWorkerProtocol.ResponseMessage
                     {
                         Type = reusedSelection ? "cache-miss" : "miss",
-                        RequestId = request.RequestId
+                        RequestId = request.RequestId,
+                        ReuseMissReason = missReason
                     });
                     return;
                 }

@@ -43,25 +43,31 @@ namespace MonsterTrain2Poju.Probe
 
         internal void Hide()
         {
+            Authorized = false; Card = null; customBadge = null; allowHandSelection = false;
+            HideVisuals();
+        }
+
+        private void HideVisuals()
+        {
             Shown = false; ShownCard = null; ShownHandIndex = 0;
             if (root != null) root.SetActive(false);
         }
 
-        private void OnDisable() => Hide();
+        private void OnDisable() => HideVisuals();
         private void OnDestroy() { if (root != null) Destroy(root); }
         private void LateUpdate() => Refresh();
 
         internal bool Refresh()
         {
-            if (!Authorized || Card == null || Layer == null) { Hide(); return false; }
+            if (!Authorized || Card == null || Layer == null) { HideVisuals(); return false; }
             AllGameManagers? managers = AllGameManagers.Instance;
             CardManager? cards = managers?.GetCardManager();
-            if (cards == null) { Hide(); return false; }
+            if (cards == null) { HideVisuals(); return false; }
             List<CardState> hand = cards.GetHand();
             int index = -1;
             for (int candidate = 0; candidate < hand.Count; candidate++)
                 if (ReferenceEquals(hand[candidate], Card)) { index = candidate; break; }
-            if (index < 0) { Hide(); return false; }
+            if (index < 0) { HideVisuals(); return false; }
             HandUI? handUi = managers!.GetHandUI();
             CardUI? ui = cards.GetCardInHand(Card);
             if (ui == null && allowHandSelection && handUi != null)
@@ -70,7 +76,7 @@ namespace MonsterTrain2Poju.Probe
                     if (candidateUi != null && ReferenceEquals(candidateUi.GetCardState(), Card)) { ui = candidateUi; break; }
             }
             if (ui == null || !ui.gameObject.activeInHierarchy || !ui.IsCardVisible() ||
-                !ReferenceEquals(ui.GetCardState(), Card)) { Hide(); return false; }
+                !ReferenceEquals(ui.GetCardState(), Card)) { HideVisuals(); return false; }
             if (allowHandSelection && handUi != null)
             {
                 int uiIndex = handUi.IndexOfCardUIs(ui);
@@ -78,7 +84,7 @@ namespace MonsterTrain2Poju.Probe
             }
             EnsureVisuals();
             if (!AdvisorGuidanceGeometry.TryDrawCardOutline(ui, Layer, edges, 4f, worldCorners, localCorners,
-                out Vector2 topMid, out Vector2 bottomMid)) { Hide(); return false; }
+                out Vector2 topMid, out Vector2 bottomMid)) { HideVisuals(); return false; }
             bool selected = false;
             if (!allowHandSelection)
             {
