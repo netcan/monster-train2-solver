@@ -148,7 +148,7 @@ internal static class PreviewContinuationChecks
         Console.WriteLine($"PREVIEW-CONTINUATION PASS steps={steps.Length}: hover ghost reuse, preview-combat summon ghosts, consecutive ghosts, hover-cancel, rapid unpolled hover plays, and 7 strict negative controls.");
     }
 
-    private static BattleTurnState WithPreviewGhost(BattleTurnState source, out int ghostId,
+    internal static BattleTurnState WithPreviewGhost(BattleTurnState source, out int ghostId,
         bool advanceTestRng = false, bool spawnedInPreview = true, bool occupySlot = false,
         bool retainedPreviewFlag = true, bool retainedDestroyedFlag = true, bool hasStatisticsListener = false)
     {
@@ -191,7 +191,7 @@ internal static class PreviewContinuationChecks
             source.CanonicalPhysicalReferences, source.SelectedRoom, source.MoonPhaseTrackingActive);
     }
 
-    private static BattleTurnState Copy(BattleTurnState state, int? energy = null, BattleRngStream[]? rng = null) =>
+    internal static BattleTurnState Copy(BattleTurnState state, int? energy = null, BattleRngStream[]? rng = null) =>
         new(state.Spawn, energy ?? state.Energy, state.EnergyPerTurn, state.DrawPerTurn, state.ForgePoints,
             state.DragonsHoard, state.MoonPhase, rng ?? state.RngStreams.ToArray(), state.OtherPiles, state.ExternalInteractions,
             state.PlayRules, state.BattlePreviewEnabled, state.UiRngIsolated, state.CanonicalDecisionReferences,

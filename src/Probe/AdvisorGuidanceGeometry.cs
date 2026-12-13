@@ -82,6 +82,42 @@ namespace MonsterTrain2Poju.Probe
             return RectTransformUtility.ScreenPointToLocalPointInRectangle(layer, screen, null, out local);
         }
 
+        internal static bool TryProjectRectTransform(RectTransform source, Camera? fallbackCamera, RectTransform layer,
+            float padding, Vector3[] worldCorners, out Rect local)
+        {
+            local = default;
+            if (source == null || layer == null || worldCorners == null || worldCorners.Length < 4 ||
+                !source.gameObject.activeInHierarchy) return false;
+            Canvas? canvas = source.GetComponentInParent<Canvas>();
+            Camera? camera = canvas != null && canvas.renderMode == RenderMode.ScreenSpaceOverlay
+                ? null
+                : (canvas != null && canvas.worldCamera != null ? canvas.worldCamera : fallbackCamera);
+            source.GetWorldCorners(worldCorners);
+            float left = float.MaxValue, right = float.MinValue, bottom = float.MaxValue, top = float.MinValue;
+            for (int index = 0; index < 4; index++)
+            {
+                Vector2 screen;
+                if (camera != null)
+                {
+                    Vector3 projected = camera.WorldToScreenPoint(worldCorners[index]);
+                    if (!Finite(projected.x) || !Finite(projected.y) || (!camera.orthographic && projected.z <= 0f)) return false;
+                    screen = new Vector2(projected.x, projected.y);
+                }
+                else
+                {
+                    screen = RectTransformUtility.WorldToScreenPoint(null, worldCorners[index]);
+                    if (!Finite(screen)) return false;
+                }
+                if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(layer, screen, null, out Vector2 point)) return false;
+                left = Mathf.Min(left, point.x); right = Mathf.Max(right, point.x);
+                bottom = Mathf.Min(bottom, point.y); top = Mathf.Max(top, point.y);
+            }
+            left -= padding; right += padding; bottom -= padding; top += padding;
+            if (!Finite(left) || !Finite(top) || right - left <= 1f || top - bottom <= 1f) return false;
+            local = new Rect(new Vector2(left, bottom), new Vector2(right - left, top - bottom));
+            return true;
+        }
+
         internal static void SetCentered(RectTransform rect, Vector2 center, Vector2 size)
         {
             rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(.5f, .5f);

@@ -26,10 +26,19 @@ namespace MonsterTrain2Poju.Probe
         internal CardState? ShownCard { get; private set; }
         internal int ShownHandIndex { get; private set; }
         internal string BadgeText => badgeText != null ? badgeText.text : "";
+        private string? customBadge;
+        private bool allowHandSelection;
 
         internal void SetTarget(CardState? card, bool authorized, bool pendingDim)
         {
             Card = card; Authorized = authorized; PendingDim = pendingDim;
+            customBadge = null; allowHandSelection = false;
+        }
+
+        internal void SetChoiceTarget(CardState? card, bool authorized, bool pendingDim, string? customBadge)
+        {
+            Card = card; Authorized = authorized; PendingDim = pendingDim;
+            this.customBadge = customBadge; allowHandSelection = true;
         }
 
         internal void Hide()
@@ -53,36 +62,56 @@ namespace MonsterTrain2Poju.Probe
             for (int candidate = 0; candidate < hand.Count; candidate++)
                 if (ReferenceEquals(hand[candidate], Card)) { index = candidate; break; }
             if (index < 0) { Hide(); return false; }
+            HandUI? handUi = managers!.GetHandUI();
             CardUI? ui = cards.GetCardInHand(Card);
+            if (ui == null && allowHandSelection && handUi != null)
+            {
+                foreach (CardUI candidateUi in handUi.GetCardUIList())
+                    if (candidateUi != null && ReferenceEquals(candidateUi.GetCardState(), Card)) { ui = candidateUi; break; }
+            }
             if (ui == null || !ui.gameObject.activeInHierarchy || !ui.IsCardVisible() ||
                 !ReferenceEquals(ui.GetCardState(), Card)) { Hide(); return false; }
+            if (allowHandSelection && handUi != null)
+            {
+                int uiIndex = handUi.IndexOfCardUIs(ui);
+                if (uiIndex >= 0) index = uiIndex;
+            }
             EnsureVisuals();
             if (!AdvisorGuidanceGeometry.TryDrawCardOutline(ui, Layer, edges, 4f, worldCorners, localCorners,
                 out Vector2 topMid, out Vector2 bottomMid)) { Hide(); return false; }
             bool selected = false;
-            try
+            if (!allowHandSelection)
             {
-                CommonSelectionBehavior? selection = managers!.GetHandUI()?.GetSelectionBehaviour();
-                CardState? selectedCard = selection?.GetFocusedOrSelectedCardState();
-                selected = selection != null && selection.IsCardSelected() && ReferenceEquals(selectedCard, Card);
+                try
+                {
+                    CommonSelectionBehavior? selection = handUi?.GetSelectionBehaviour();
+                    CardState? selectedCard = selection?.GetFocusedOrSelectedCardState();
+                    selected = selection != null && selection.IsCardSelected() && ReferenceEquals(selectedCard, Card);
+                }
+                catch { selected = false; }
             }
-            catch { selected = false; }
             bool dim = PendingDim || selected;
+            bool choiceAccent = !string.IsNullOrEmpty(customBadge);
             float pulse = .8f + .2f * Mathf.Sin(Time.unscaledTime * 3.9f);
-            Color gold = new Color(1f, .8f, .15f, dim ? .38f : .95f * pulse);
+            Color outlineColor = choiceAccent
+                ? new Color(.25f, .92f, 1f, dim ? .48f : .96f * pulse)
+                : new Color(1f, .8f, .15f, dim ? .38f : .95f * pulse);
             for (int edge = 0; edge < 4; edge++)
             {
-                if (edgeImages[edge] != null) edgeImages[edge].color = gold;
+                if (edgeImages[edge] != null) edgeImages[edge].color = outlineColor;
                 edges[edge]?.gameObject.SetActive(true);
             }
             if (badgeText != null)
             {
-                badgeText.text = "第 " + (index + 1) + " 张";
-                badgeText.color = new Color(1f, .93f, .72f, dim ? .55f : .95f);
+                badgeText.text = choiceAccent ? customBadge! : "第 " + (index + 1) + " 张";
+                badgeText.color = choiceAccent
+                    ? new Color(.84f, .98f, 1f, dim ? .65f : .98f)
+                    : new Color(1f, .93f, .72f, dim ? .55f : .95f);
             }
-            if (badgeChip != null) badgeChip.color = new Color(.05f, .07f, .10f, dim ? .5f : .82f);
+            if (badgeChip != null) badgeChip.color = new Color(.05f, .07f, .10f, dim ? .5f : .86f);
             if (badgeRect != null)
             {
+                badgeRect.sizeDelta = new Vector2(choiceAccent ? 156 : 104, 24);
                 Vector2 direction = topMid - bottomMid;
                 if (direction.sqrMagnitude > .0001f) direction.Normalize();
                 else direction = Vector2.up;

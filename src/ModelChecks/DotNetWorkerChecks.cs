@@ -25,6 +25,8 @@ internal static class DotNetWorkerChecks
         int firstProgressivePyre = -1;
         long firstProgressiveMs = -1;
         int searches = 0;
+        int daemonReuseCalls = 0;
+        int daemonReuseHits = 0;
         var sessionWatch = Stopwatch.StartNew();
         using var session = new BattleAdviceSession((state, key, token, onVerifiedWin) =>
         {
@@ -45,7 +47,14 @@ internal static class DotNetWorkerChecks
             Require(ok && output != null && output.AlreadyVerified && output.Continuation != null,
                 "Persistent .NET 8 daemon failed to return a verified plan.");
             return output!;
-        }, endlessActionFloor: 2);
+        }, endlessActionFloor: 2,
+        daemonReuse: (candidate, observations, actualRoot, actualRootKey, token) =>
+        {
+            Interlocked.Increment(ref daemonReuseCalls);
+            DaemonReuseResult result = daemon!.TryReuse(candidate, observations, actualRoot, actualRootKey, token);
+            if (result.Status == DaemonReuseStatus.Matched) Interlocked.Increment(ref daemonReuseHits);
+            return result;
+        });
 
         session.Observe(root, rootKey);
         Require(SpinWait.SpinUntil(() => { session.Poll(); return session.Status is BattleAdviceStatus.Ready or BattleAdviceStatus.Unavailable; }, 30000),
@@ -58,17 +67,72 @@ internal static class DotNetWorkerChecks
             $"Unexpected daemon result: pid={workerPid1} outcome={advice.Plan.Outcome} workers={advice.Plan.SearchWorkers}");
         BattleAdviceSession.Verify(root, advice.Plan);
 
-        // Verify continuation returned by .NET 8 daemon immediately reuses Step 1 with ZERO new search!
+        // 1b. Exact full-root step-0 continuation hits O(1) local path (ZERO daemon RPC, ZERO search).
         BattleTurnState afterStep0 = advice.Plan.Steps[0].IsEndTurn
             ? BattleTurnModel.EndTurn(root, advice.Plan.Steps[0].RelentlessDecisions).State!
             : BattleActionModel.PlayCard(root, advice.Plan.Steps[0].Action!).State!;
         session.InvalidateForInput();
         session.Observe(afterStep0, Key(afterStep0));
         Require(SpinWait.SpinUntil(() => { session.Poll(); return session.Status is BattleAdviceStatus.Ready or BattleAdviceStatus.Unavailable; }, 15000),
-            "Daemon continuation reuse did not finish.");
-        Require(session.Status == BattleAdviceStatus.Ready && searches == 1 &&
+            "Exact continuation reuse did not finish.");
+        Require(session.Status == BattleAdviceStatus.Ready && searches == 1 && daemonReuseCalls == 0 &&
             session.Current!.ReusedWinningContinuation && session.Current.Plan.Steps.Count == advice.Plan.Steps.Count - 1,
-            "Continuation exported by .NET 8 daemon did not reuse with zero searches.");
+            $"Exact full-root continuation did not hit O(1) fast path: searches={searches} daemonReuseCalls={daemonReuseCalls}");
+
+        // 1c. Hover-preview ghost on step 1 AFTER the O(1) exact hit must route through .NET 8 daemon reuse
+        // (exercising worker cache suffix derivation + pipelined hashing + IPC integrity proof, ZERO search).
+        BattleAdvice adviceStep0 = session.Current!;
+        BattleTurnState afterStep1 = adviceStep0.Plan.Steps[0].IsEndTurn
+            ? BattleTurnModel.EndTurn(afterStep0, adviceStep0.Plan.Steps[0].RelentlessDecisions).State!
+            : BattleActionModel.PlayCard(afterStep0, adviceStep0.Plan.Steps[0].Action!).State!;
+        BattleTurnState hoveredStep1 = PreviewContinuationChecks.WithPreviewGhost(afterStep1, out _, advanceTestRng: true);
+        session.InvalidateForInput();
+        session.Observe(hoveredStep1, Key(hoveredStep1));
+        Require(SpinWait.SpinUntil(() => { session.Poll(); return session.Status is BattleAdviceStatus.Ready or BattleAdviceStatus.Unavailable; }, 15000),
+            "Daemon preview-ghost reuse (step 1) did not finish.");
+        Require(session.Status == BattleAdviceStatus.Ready && searches == 1 && daemonReuseCalls == 1 && daemonReuseHits == 1 &&
+            daemon.WorkerPid == workerPid1 && session.Current!.ReusedWinningContinuation &&
+            session.Current.Plan.Steps.Count == advice.Plan.Steps.Count - 2,
+            $"Daemon preview-ghost reuse failed: searches={searches} calls={daemonReuseCalls} hits={daemonReuseHits}");
+        BattleAdviceSession.Verify(hoveredStep1, session.Current.Plan);
+        double daemonReuseMs1 = session.Current.ReuseCheckElapsed.TotalMilliseconds;
+
+        // 1d. Consecutive preview-combat summon ghost on step 2 hits the newly cached worker entry directly.
+        BattleAdvice adviceStep1 = session.Current!;
+        if (adviceStep1.Plan.Steps.Count > 1)
+        {
+            BattleTurnState afterStep2 = adviceStep1.Plan.Steps[0].IsEndTurn
+                ? BattleTurnModel.EndTurn(hoveredStep1, adviceStep1.Plan.Steps[0].RelentlessDecisions).State!
+                : BattleActionModel.PlayCard(hoveredStep1, adviceStep1.Plan.Steps[0].Action!).State!;
+            BattleTurnState combatGhostStep2 = PreviewContinuationChecks.WithPreviewGhost(afterStep2, out _,
+                advanceTestRng: true, retainedPreviewFlag: false, retainedDestroyedFlag: false);
+            session.InvalidateForInput();
+            session.Observe(combatGhostStep2, Key(combatGhostStep2));
+            Require(SpinWait.SpinUntil(() => { session.Poll(); return session.Status is BattleAdviceStatus.Ready or BattleAdviceStatus.Unavailable; }, 15000),
+                "Daemon preview-combat ghost reuse (step 2) did not finish.");
+            Require(session.Status == BattleAdviceStatus.Ready && searches == 1 && daemonReuseCalls == 2 && daemonReuseHits == 2 &&
+                daemon.WorkerPid == workerPid1 && session.Current!.ReusedWinningContinuation &&
+                session.Current.Plan.Steps.Count == advice.Plan.Steps.Count - 3,
+                $"Second daemon reuse failed: searches={searches} calls={daemonReuseCalls} hits={daemonReuseHits}");
+            BattleAdviceSession.Verify(combatGhostStep2, session.Current.Plan);
+        }
+
+        // 1e. Direct daemon TryReuse off-route miss and cache-miss keep the same warm worker PID alive.
+        BattleAdvice latestAdvice = session.Current!;
+        BattleTurnState divergedState = PreviewContinuationChecks.Copy(latestAdvice.Root, energy: latestAdvice.Root.Energy + 1);
+        DaemonReuseResult missResult = daemon.TryReuse(latestAdvice,
+            new[] { new SelectionAdviceReuse.Observation(divergedState) },
+            divergedState, Key(divergedState), CancellationToken.None);
+        Require(missResult.Status == DaemonReuseStatus.Miss && daemon.WorkerPid == workerPid1,
+            $"Expected DaemonReuseStatus.Miss for diverged state, got {missResult.Status} pid={daemon.WorkerPid}/{workerPid1}");
+
+        var fakeCandidate = new BattleAdvice(latestAdvice.Root, "UNKNOWN-CACHE-KEY-0000", latestAdvice.Plan,
+            TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0, latestAdvice.Continuation);
+        DaemonReuseResult cacheMissResult = daemon.TryReuse(fakeCandidate,
+            new[] { new SelectionAdviceReuse.Observation(divergedState) },
+            divergedState, Key(divergedState), CancellationToken.None);
+        Require(cacheMissResult.Status == DaemonReuseStatus.Unavailable && daemon.IsAvailable && daemon.WorkerPid == workerPid1,
+            $"Expected cache-miss Unavailable on warm PID, got {cacheMissResult.Status} available={daemon.IsAvailable} pid={daemon.WorkerPid}/{workerPid1}");
 
         // 2. Instant mid-search cancellation WITHOUT killing the persistent worker, followed by a warm second request on the SAME PID!
         using (var cts = new CancellationTokenSource(120))
@@ -138,6 +202,7 @@ internal static class DotNetWorkerChecks
         Console.WriteLine($"DOTNET-WORKER PASS pid={workerPid1} runtime={daemon.WorkerRuntime} workers=6 " +
             $"winPyre={PyreHp(advice.Plan.State)} steps={advice.Plan.Steps.Count} progressiveWins={progressiveCount} " +
             $"firstProgMs={firstProgressiveMs} firstProgPyre={firstProgressivePyre} warmMs={warmWatch.ElapsedMilliseconds} " +
+            $"daemonReuseHits={daemonReuseHits} daemonReuseMs={daemonReuseMs1:F1} " +
             $"simulated={advice.Plan.SearchMetrics.SimulatedCandidates} verifyMs={advice.VerificationElapsed.TotalMilliseconds:F1} " +
             "cancelSamePid=true respawnOk=true cleanExit=true");
     }

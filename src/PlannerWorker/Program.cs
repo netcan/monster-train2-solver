@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -12,8 +13,19 @@ namespace MonsterTrain2Poju.PlannerWorker
 {
     internal static class Program
     {
+        private sealed class CachedAdvice
+        {
+            public required BattleTurnState Root { get; init; }
+            public required string RootKey { get; init; }
+            public required BattlePlanResult Plan { get; init; }
+            public required VerifiedAdviceContinuation Continuation { get; init; }
+        }
+
+        private const int MaxCachedAdvices = 8;
         private static readonly object writeGate = new object();
         private static readonly object stateGate = new object();
+        private static readonly object cacheGate = new object();
+        private static readonly List<CachedAdvice> adviceCache = new List<CachedAdvice>(MaxCachedAdvices);
         private static Stream stdout = null!;
         private static long activeRequestId;
         private static CancellationTokenSource? activeCts;
@@ -61,7 +73,12 @@ namespace MonsterTrain2Poju.PlannerWorker
                     }
                     if (request.Type == "plan")
                     {
-                        StartPlan(request);
+                        StartWork(request, RunPlan);
+                        continue;
+                    }
+                    if (request.Type == "reuse")
+                    {
+                        StartWork(request, RunReuse);
                         continue;
                     }
                     Send(new PlannerWorkerProtocol.ResponseMessage
@@ -84,7 +101,8 @@ namespace MonsterTrain2Poju.PlannerWorker
             return 0;
         }
 
-        private static void StartPlan(PlannerWorkerProtocol.RequestMessage request)
+        private static void StartWork(PlannerWorkerProtocol.RequestMessage request,
+            Action<PlannerWorkerProtocol.RequestMessage, Task?, CancellationTokenSource> runner)
         {
             CancellationTokenSource? previousCts;
             Task? previousTask;
@@ -95,9 +113,273 @@ namespace MonsterTrain2Poju.PlannerWorker
                 previousTask = activeTask;
                 activeRequestId = request.RequestId;
                 activeCts = cts;
-                activeTask = Task.Run(() => RunPlan(request, previousTask, cts));
+                activeTask = Task.Run(() => runner(request, previousTask, cts));
             }
             try { previousCts?.Cancel(); } catch { }
+        }
+
+        private static void CacheAdvice(BattleTurnState root, string rootKey, BattlePlanResult plan,
+            VerifiedAdviceContinuation? continuation)
+        {
+            if (continuation == null || string.IsNullOrEmpty(rootKey)) return;
+            lock (cacheGate)
+            {
+                for (int i = adviceCache.Count - 1; i >= 0; i--)
+                {
+                    CachedAdvice existing = adviceCache[i];
+                    if (existing.RootKey == rootKey && existing.Plan.Steps.Count == plan.Steps.Count &&
+                        existing.Plan.Score == plan.Score)
+                        adviceCache.RemoveAt(i);
+                }
+                if (adviceCache.Count >= MaxCachedAdvices)
+                    adviceCache.RemoveAt(0);
+                adviceCache.Add(new CachedAdvice
+                {
+                    Root = root,
+                    RootKey = rootKey,
+                    Plan = plan,
+                    Continuation = continuation
+                });
+            }
+        }
+
+        private static BattleAdvice? TryLookupCachedAdvice(string candidateRootKey, int candidateSteps,
+            double? candidateScore, string? targetCoreLib, CancellationToken token)
+        {
+            CachedAdvice[] snapshot;
+            lock (cacheGate)
+            {
+                CachedAdvice? keyOnlyHit = null;
+                for (int i = adviceCache.Count - 1; i >= 0; i--)
+                {
+                    CachedAdvice hit = adviceCache[i];
+                    if (hit.RootKey != candidateRootKey) continue;
+                    bool stepsMatch = candidateSteps <= 0 || hit.Plan.Steps.Count == candidateSteps;
+                    bool scoreMatch = !candidateScore.HasValue || hit.Plan.Score == candidateScore.Value;
+                    if (stepsMatch && scoreMatch)
+                        return new BattleAdvice(hit.Root, hit.RootKey, hit.Plan,
+                            TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0, hit.Continuation);
+                    keyOnlyHit ??= hit;
+                }
+                if (keyOnlyHit != null)
+                    return new BattleAdvice(keyOnlyHit.Root, keyOnlyHit.RootKey, keyOnlyHit.Plan,
+                        TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0, keyOnlyHit.Continuation);
+                snapshot = adviceCache.ToArray();
+            }
+
+            // If Unity took an O(1) exact full-root continuation hit without an RPC,
+            // derive the shifted root by replaying just the skipped exact prefix steps.
+            for (int i = snapshot.Length - 1; i >= 0; i--)
+            {
+                CachedAdvice entry = snapshot[i];
+                int delta = entry.Continuation.FindExactFullRootIndex(candidateRootKey);
+                if (delta <= 0 || delta >= entry.Plan.Steps.Count) continue;
+                if (candidateSteps > 0 && entry.Plan.Steps.Count - delta != candidateSteps) continue;
+                if (candidateScore.HasValue && entry.Plan.Score != candidateScore.Value) continue;
+
+                BattleTurnState state = entry.Root;
+                bool ok = true;
+                for (int s = 0; s < delta; s++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    BattleSearchStep step = entry.Plan.Steps[s];
+                    if (step.IsEndTurn)
+                    {
+                        BattleTurnResult next = BattleTurnModel.EndTurn(state, step.RelentlessDecisions);
+                        if (!next.Supported) { ok = false; break; }
+                        state = next.State!;
+                    }
+                    else
+                    {
+                        if (step.Action == null) { ok = false; break; }
+                        BattleActionResult next = BattleActionModel.PlayCard(state, step.Action);
+                        if (!next.Supported) { ok = false; break; }
+                        state = next.State!;
+                    }
+                }
+                if (!ok) continue;
+                using (var checkKeys = new BattleStateKeys(false, false, targetCoreLib: targetCoreLib))
+                {
+                    if (checkKeys.Key(state) != candidateRootKey) continue;
+                }
+                BattlePlanResult remaining = VerifiedAdviceContinuation.Remaining(entry.Plan, delta);
+                VerifiedAdviceContinuation shifted = entry.Continuation.AdvanceBy(delta);
+                CacheAdvice(state, candidateRootKey, remaining, shifted);
+                return new BattleAdvice(state, candidateRootKey, remaining,
+                    TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0, shifted);
+            }
+            return null;
+        }
+
+        private static void RunReuse(PlannerWorkerProtocol.RequestMessage request, Task? previousTask, CancellationTokenSource cts)
+        {
+            if (previousTask != null)
+            {
+                try { previousTask.Wait(TimeSpan.FromSeconds(5)); } catch { }
+            }
+            CancellationToken token = cts.Token;
+            bool rootVerified = false;
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                if (request.Root == null || string.IsNullOrEmpty(request.RootKey) || string.IsNullOrEmpty(request.CandidateRootKey))
+                    throw new InvalidOperationException("Reuse request requires Root, RootKey, and CandidateRootKey.");
+
+                string? targetCoreLib = request.CoreLibAssemblyName;
+                BattleAdvice? cached = TryLookupCachedAdvice(request.CandidateRootKey, request.CandidateSteps,
+                    request.CandidateScore, targetCoreLib, token);
+                if (cached == null)
+                {
+                    Send(new PlannerWorkerProtocol.ResponseMessage
+                    {
+                        Type = "cache-miss",
+                        RequestId = request.RequestId
+                    });
+                    return;
+                }
+
+                var verifyWatch = Stopwatch.StartNew();
+                BattleTurnState actual = request.Root;
+                string actualKey = request.RootKey;
+                using (var rootKeys = new BattleStateKeys(false, false, targetCoreLib: targetCoreLib))
+                {
+                    if (rootKeys.Key(actual) != actualKey)
+                        throw new InvalidOperationException("Deserialized reuse root key mismatch across IPC boundary.");
+                }
+                rootVerified = true;
+
+                SelectionAdviceReuse.Observation[] observations = (request.Observations ?? Array.Empty<PlannerWorkerProtocol.WireObservation>())
+                    .Select(obs => obs.IsActualRoot ? new SelectionAdviceReuse.Observation(actual)
+                        : obs.Root != null ? new SelectionAdviceReuse.Observation(obs.Root)
+                        : new SelectionAdviceReuse.Observation(obs.Room))
+                    .ToArray();
+
+                VerifiedAdviceContinuation? retained = cached.Continuation;
+                VerifiedAdviceContinuation? matched = retained?.MatchObserved(actual, observations, targetCoreLib);
+                string? finalStateKey = null;
+                bool reusedSelection = false;
+                bool samePosition = false;
+                BattlePlanResult? plan = null;
+                VerifiedAdviceContinuation? proof = null;
+
+                if (matched != null)
+                {
+                    samePosition = retained != null && matched.SamePosition(retained);
+                    if (!matched.MatchesFullRoot(actualKey))
+                    {
+                        matched = SelectionAdviceReuse.ReplayMatched(matched, actual, token, targetCoreLib,
+                            verifiedRootKey: actualKey, onFinalStateKey: key => finalStateKey = key);
+                    }
+                    if (matched != null)
+                    {
+                        plan = matched.Remaining();
+                        proof = matched;
+                    }
+                }
+
+                if (proof == null)
+                {
+                    bool sameBattle = SelectionAdviceReuse.SameBattle(cached.Root, actual);
+                    if (!sameBattle)
+                    {
+                        matched = SelectionAdviceReuse.MatchAfterObservations(cached, observations, actual, token,
+                            targetCoreLib, verifiedRootKey: actualKey, onFinalStateKey: key => finalStateKey = key);
+                        if (matched != null)
+                        {
+                            samePosition = retained != null && matched.SamePosition(retained);
+                            plan = matched.Remaining();
+                            proof = matched;
+                        }
+                    }
+                    else
+                    {
+                        if (SelectionAdviceReuse.TryRebase(cached, actual, retainPlans: true, token,
+                                out BattlePlanResult rebasedPlan, out VerifiedAdviceContinuation? rebasedProof,
+                                verifiedRootKey: actualKey, targetCoreLib: targetCoreLib, assumedSameBattle: true,
+                                onFinalStateKey: key => finalStateKey = key))
+                        {
+                            plan = rebasedPlan;
+                            proof = rebasedProof;
+                            reusedSelection = true;
+                        }
+                    }
+                }
+
+                if (proof == null && !reusedSelection)
+                {
+                    matched = PreviewContinuationReuse.TryMatchAndReplay(cached, observations, actual, actualKey, token,
+                        targetCoreLib, onFinalStateKey: key => finalStateKey = key);
+                    if (matched != null)
+                    {
+                        samePosition = false;
+                        plan = matched.Remaining();
+                        proof = matched;
+                    }
+                }
+
+                token.ThrowIfCancellationRequested();
+                if (plan == null || proof == null)
+                {
+                    Send(new PlannerWorkerProtocol.ResponseMessage
+                    {
+                        Type = reusedSelection ? "cache-miss" : "miss",
+                        RequestId = request.RequestId
+                    });
+                    return;
+                }
+
+                if (string.IsNullOrEmpty(finalStateKey))
+                {
+                    using var fk = new BattleStateKeys(false, false, targetCoreLib: targetCoreLib);
+                    finalStateKey = fk.Key(plan.State);
+                }
+                verifyWatch.Stop();
+                token.ThrowIfCancellationRequested();
+
+                CacheAdvice(actual, actualKey, plan, proof);
+                Send(new PlannerWorkerProtocol.ResponseMessage
+                {
+                    Type = "result",
+                    RequestId = request.RequestId,
+                    Verified = true,
+                    VerifyElapsedMs = verifyWatch.Elapsed.TotalMilliseconds,
+                    FinalStateKey = finalStateKey,
+                    ReusedSelection = reusedSelection,
+                    SamePosition = samePosition,
+                    Plan = PlannerWorkerProtocol.ToWire(plan),
+                    Continuation = PlannerWorkerProtocol.ToWire(proof)
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                Send(new PlannerWorkerProtocol.ResponseMessage
+                {
+                    Type = "cancelled",
+                    RequestId = request.RequestId
+                });
+            }
+            catch (Exception error)
+            {
+                Send(new PlannerWorkerProtocol.ResponseMessage
+                {
+                    Type = "error",
+                    RequestId = request.RequestId,
+                    Error = error.Message,
+                    PlannerFault = rootVerified
+                });
+            }
+            finally
+            {
+                lock (stateGate)
+                {
+                    if (ReferenceEquals(activeCts, cts))
+                    {
+                        activeCts = null;
+                        activeTask = null;
+                    }
+                }
+                cts.Dispose();
+            }
         }
 
         private static void CancelActive(long requestId)
@@ -179,13 +461,18 @@ namespace MonsterTrain2Poju.PlannerWorker
                                     try
                                     {
                                         var pv = Stopwatch.StartNew();
+                                        string? finalKey = null;
                                         VerifiedAdviceContinuation? pProof = BattleAdviceSession.VerifyAndRetain(
                                             request.Root, next, true, pToken, verifiedRootKey: request.RootKey,
-                                            targetCoreLib: targetCoreLib);
-                                        string finalKey;
-                                        using (var fk = new BattleStateKeys(false, false, targetCoreLib: targetCoreLib)) finalKey = fk.Key(next.State);
+                                            targetCoreLib: targetCoreLib, onFinalStateKey: key => finalKey = key);
+                                        if (string.IsNullOrEmpty(finalKey))
+                                        {
+                                            using var fk = new BattleStateKeys(false, false, targetCoreLib: targetCoreLib);
+                                            finalKey = fk.Key(next.State);
+                                        }
                                         pv.Stop();
                                         if (pToken.IsCancellationRequested || pProof == null) continue;
+                                        CacheAdvice(request.Root, request.RootKey, next, pProof);
                                         Send(new PlannerWorkerProtocol.ResponseMessage
                                         {
                                             Type = "progressive",
@@ -234,9 +521,15 @@ namespace MonsterTrain2Poju.PlannerWorker
                 if (!plan.Cancelled && (plan.CompletedHorizon || plan.UsedShorterHorizon) && plan.Steps.Count > 0)
                 {
                     proof = BattleAdviceSession.VerifyAndRetain(request.Root, plan, request.RetainPlans, token,
-                        verifiedRootKey: request.RootKey, targetCoreLib: targetCoreLib);
-                    using (var fk = new BattleStateKeys(false, false, targetCoreLib: targetCoreLib)) finalStateKey = fk.Key(plan.State);
+                        verifiedRootKey: request.RootKey, targetCoreLib: targetCoreLib,
+                        onFinalStateKey: key => finalStateKey = key);
+                    if (string.IsNullOrEmpty(finalStateKey))
+                    {
+                        using var fk = new BattleStateKeys(false, false, targetCoreLib: targetCoreLib);
+                        finalStateKey = fk.Key(plan.State);
+                    }
                     verified = true;
+                    CacheAdvice(request.Root, request.RootKey, plan, proof);
                 }
                 verifyWatch.Stop();
                 token.ThrowIfCancellationRequested();

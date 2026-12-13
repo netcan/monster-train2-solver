@@ -2576,3 +2576,44 @@ Release 编译 0 错误 0 警告。
 `8e2faafd...fe`），配置文件哈希未变（`25b21cba...c6`），回执
 `BepInEx/PojuBackups/PreviewGhostAndRestartFix-20261213-145944/installation.json`。
 未跑 Mac 构建与全量千归档回归。
+
+## .NET 8 守护进程续算加速、献祭代币异步弃牌修复与选牌/技能高亮 · 0.2.451 · 2026-12-13
+
+针对 `0.2.450` 实机体验反馈与 F9 快照（`g1`/`g7`/`g13`/`g15`/`g57`）完成四项交付：
+（1）在 `BattleAdviceSession` / `VerifiedAdviceContinuation` / `SelectionAdviceReuse` / `PreviewContinuationReuse`
+与 `PojuPlannerWorker`（8 条 LRU 缓存 + 紧凑 `"reuse"` RPC + `PipelinedKeyHasher` 双线程并行哈希）实现
+O(1) 精确续算快路径 + `.NET 8` 守护进程续算卸载，在保持完整独立状态/RNG 验证与 `BattlePreviewEnabled` 不变的前提下，
+22MB 真实血肉编织者场面 O(1) 精确命中降至 **`5.3 ms`**、45 步悬停/楼层切换续算降至 **`169.4 ms`**、
+偏离路径 `miss` 检测降至 **`295.8–303.8 ms`**（较旧版 Unity Mono `2.0–5.7 s` 提速 **9×–33×** 以上）；
+（2）在 `CardSpells` / `BattleActions` 修复 `OfferingToken`（`ChooseDiscard(Discard)`）在手牌数 `> 1` 时因原生
+`CardManager.SelectCardFromHand` 异步打开 `HandSelectionUI` 导致的弃牌堆顺序 `[OfferingToken, chosen]`，保留单手牌
+`automaticallySelectLastCard` 同步顺序，并更新 `OriginalOfferingTokenScenario` / `PlayerAdvisorProbe` 走真实原生
+`HandSelectionUI` 确认与 3 份 `OfferingToken` 归档及清单；
+（3）在 `AdvisorGuidanceHighlight` / `BattleAdvisorOverlay.Guidance` 新增原生 `HandSelectionUI` 选牌青色脉冲描边与
+`"建议弃牌/消耗/保留/复制/永冻 · 第 X 张"` 徽章（严格只读、保持 `SetTarget` 3 参反射签名不变）；
+（4）新增 `AdvisorAbilityHighlight` 并扩展 `AdvisorPlacementHighlight` / `AdvisorGuidanceGeometry`，当下一步为单位技能或房间技能时
+常驻高亮楼层框、施法单位、技能图标（`CharacterUI.GetUnitAbilityActiveRect()`）、跳动 `▼` 指针与离屏上下方向横幅，点选技能后
+自动切换为目标楼层/单位/站位高亮。详见 [continuation-reuse-speedup.md](continuation-reuse-speedup.md)。
+
+离线回归：`Check-BattleAdvisor`（含新增 O(1) 命中 + 守护进程后缀偏移续算 + 偏离 `Miss` + 未知键 `cache-miss` 的 `DOTNET-WORKER PASS`，
+2 轮 50 步幽灵续算合计 `663.2 ms`）、`Check-OrdinaryAdvice`、`Check-DefaultAdvice -Case Keys`（`STATE-KEY PASS`）与 `-Case Native`
+（`PLAYER-NATURAL-RING7-DEFAULT-WIN PASS`）、`Check-SolverCompletion`（含全部 5 项 `OfferingToken` 检查、卡片/遗物覆盖清单校验）与
+`--early-stop-only`（`EARLY-STOP PASS`）全部通过。
+
+聚焦原生验收（worker3 实测 `0.2.451.0` Unity Mono ↔ `.NET 8.0.29` 零降级通信）：
+- 两份真实 `HandSelectionUI` `OriginalOfferingToken` 原生录制（常规弃牌 & 弃刚抽牌）均 `ExitCode=0`、`Mismatches=0`、`NativeWon=true`；
+- 完整 `PlayerAdvisor` + `AdvisorPresentation` + `AdvisorGuidance`：profile
+  `.probe-runs/full-battle-units-spells-and-junk-20261213-164222-4be1d0b9`，
+  `ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+  四项失败计数全 0、`elapsedSeconds=80.48`、Trace SHA-256
+  `1d5de1239c6c87b2916ffb9a24796c8f1af3cffa2f641133154fa65cad844101`；
+  `PLAYER-ADVISOR-PASS version=0.2.451.0 publications=26`、`PLAYER-GUIDANCE-PASS`、
+  `PLAYER-PRESENTATION-PASS`、`NATIVE-BRANCH-CARD-MASK-CAPTURE PASS (1026 contexts)`、`FallbackOrUnavailableCount=0`，
+  实机 Unity Mono 中 3 步精确续算 `reuseCheckMs=0.0 ms`，悬停续算 `reuseCheckMs=39.1–58.0 ms`，退出零孤儿进程。
+
+安装：2026-12-13 16:44:37（游戏未运行）备份 `0.2.450` 并安装 `0.2.451.0` 插件三 DLL 至
+`BepInEx/plugins/PojuAdvisor/`、6 个 `.NET 8` 守护进程文件至 `BepInEx/PojuAdvisor/worker/`
+（逐字节 SHA-256 校验一致，Advisor `8635c584...a1`、双边 Model `e66d5693...3c`、PojuPlannerWorker.exe
+`a965c261...a3`），配置文件哈希未变（`72d3340b...0e`），回执
+`BepInEx/PojuBackups/DaemonReuseAndAbilityHighlight-20261213-164436/installation.json`。
+未跑 Mac 构建与全量千归档回归。

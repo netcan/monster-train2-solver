@@ -34,6 +34,8 @@ namespace MonsterTrain2Poju.Model
 
         internal static bool SameBattle(BattleTurnState left, BattleTurnState right)
         {
+            if (ReferenceEquals(left, right)) return true;
+            if (!FastSameBattleEligible(left, right)) return false;
             using var keys = new BattleStateKeys(true, ignoreRoomSelection: true);
             if (keys.Key(left) == keys.Key(right)) return true;
             if (AbilityCacheAdviceReuse.Matches(left, right, keys)) return true;
@@ -48,14 +50,41 @@ namespace MonsterTrain2Poju.Model
             return selectedKeys.Key(selected.State!) == selectedKeys.Key(right);
         }
 
+        private static bool FastSameBattleEligible(BattleTurnState left, BattleTurnState right)
+        {
+            if (left.Spawn.Turn != right.Spawn.Turn || left.Energy != right.Energy ||
+                left.ForgePoints != right.ForgePoints || left.DragonsHoard != right.DragonsHoard ||
+                left.MoonPhase != right.MoonPhase || left.Spawn.Train.Rooms.Count != right.Spawn.Train.Rooms.Count)
+                return false;
+            CombatContext? lc = left.Spawn.Train.Context, rc = right.Spawn.Train.Context;
+            if ((lc == null) != (rc == null)) return false;
+            if (lc != null && (lc.Cards.Hand.Count != rc!.Cards.Hand.Count ||
+                lc.Cards.Draw.Count != rc.Cards.Draw.Count ||
+                lc.Cards.Discard.Count != rc.Cards.Discard.Count ||
+                lc.Gold != rc.Gold))
+                return false;
+            var lr = left.Spawn.Train.Rooms;
+            var rr = right.Spawn.Train.Rooms;
+            for (int r = 0; r < lr.Count; r++)
+            {
+                var lu = lr[r].Units;
+                var ru = rr[r].Units;
+                if (lr[r].RoomIndex != rr[r].RoomIndex || lu.Count != ru.Count) return false;
+                for (int u = 0; u < lu.Count; u++)
+                    if (lu[u].Id != ru[u].Id || lu[u].Health != ru[u].Health) return false;
+            }
+            return true;
+        }
+
         internal static bool TryRebase(BattleAdvice advice, BattleTurnState root, bool retainPlans,
             CancellationToken token, out BattlePlanResult plan, out VerifiedAdviceContinuation? proof,
-            string? verifiedRootKey = null)
+            string? verifiedRootKey = null, string? targetCoreLib = null, bool assumedSameBattle = false,
+            Action<string>? onFinalStateKey = null)
         {
             plan = advice.Plan; proof = null;
             // The session verifies the captured root key and publishes the
             // candidate with its verified key. Other callers hash both roots here.
-            using var selectionKeys = verifiedRootKey == null ? new BattleStateKeys() : null;
+            using var selectionKeys = verifiedRootKey == null ? new BattleStateKeys(false, false, targetCoreLib: targetCoreLib) : null;
             string key = verifiedRootKey ?? selectionKeys!.Key(root);
             if (advice.SelectionCache.TryGetValue(key, out Result? cached))
             { plan = Reused(cached.Plan, cached.Plan.State); proof = cached.Proof; return true; }
@@ -63,32 +92,39 @@ namespace MonsterTrain2Poju.Model
             advice.SelectionCache[originalKey] = new Result(advice.Plan, advice.Continuation);
             if (key == originalKey)
             { plan = Reused(advice.Plan, advice.Plan.State); proof = advice.Continuation; return true; }
-            if (!SameBattle(advice.Root, root)) return false;
+            if (!assumedSameBattle && !SameBattle(advice.Root, root)) return false;
             return Replay(advice.Plan, root, retainPlans, token, out plan, out proof,
-                advice.Continuation, advice.SelectionCache, key);
+                advice.Continuation, advice.SelectionCache, key, targetCoreLib, key, onFinalStateKey);
         }
+
+        internal static BattlePlanResult CloneReused(BattlePlanResult plan) => Reused(plan, plan.State);
 
         // A normalized prefix can identify the same gameplay after extra native
         // previews. Replay from the observed allocator to publish an exact state.
         internal static VerifiedAdviceContinuation? ReplayMatched(VerifiedAdviceContinuation matched, BattleTurnState root,
-            CancellationToken token) => Replay(matched.Remaining(), root, true, token, out _, out var proof, matched) ? proof : null;
+            CancellationToken token, string? targetCoreLib = null, string? verifiedRootKey = null,
+            Action<string>? onFinalStateKey = null) =>
+            Replay(matched.Remaining(), root, true, token, out _, out var proof, matched,
+                targetCoreLib: targetCoreLib, verifiedRootKey: verifiedRootKey, onFinalStateKey: onFinalStateKey) ? proof : null;
 
         // Called after an actual input, never by a floor-view event. Reproduce
         // every recorded native selection callback before matching the next
         // complete decision/RNG against the original line's prefixes.
         internal static VerifiedAdviceContinuation? MatchAfterObservations(BattleAdvice advice, IReadOnlyList<Observation> observations,
-            BattleTurnState actual, CancellationToken token)
+            BattleTurnState actual, CancellationToken token, string? targetCoreLib = null, string? verifiedRootKey = null,
+            Action<string>? onFinalStateKey = null)
         {
             // Native automatic focus can omit the preview refresh. Try that
             // alternate transition only when a recorded view change could
             // have run the refresh.
-            return MatchAfterObservations(advice, observations, actual, token, refreshPreview: true) ??
+            return MatchAfterObservations(advice, observations, actual, token, refreshPreview: true, targetCoreLib, verifiedRootKey, onFinalStateKey) ??
                 (observations.Any(observation => observation.Root == null)
-                    ? MatchAfterObservations(advice, observations, actual, token, refreshPreview: false) : null);
+                    ? MatchAfterObservations(advice, observations, actual, token, refreshPreview: false, targetCoreLib, verifiedRootKey, onFinalStateKey) : null);
         }
 
         private static VerifiedAdviceContinuation? MatchAfterObservations(BattleAdvice advice, IReadOnlyList<Observation> observations,
-            BattleTurnState actual, CancellationToken token, bool refreshPreview)
+            BattleTurnState actual, CancellationToken token, bool refreshPreview, string? targetCoreLib,
+            string? verifiedRootKey, Action<string>? onFinalStateKey)
         {
             BattleTurnState projected = advice.Root;
             int index = 0;
@@ -113,18 +149,19 @@ namespace MonsterTrain2Poju.Model
             if (!AdvanceTo(actual)) return null;
             BattlePlanResult remaining = VerifiedAdviceContinuation.Remaining(advice.Plan, index);
             return Replay(remaining, actual, true, token, out _, out VerifiedAdviceContinuation? proof,
-                advice.Continuation) ? proof : null;
+                advice.Continuation, targetCoreLib: targetCoreLib, verifiedRootKey: verifiedRootKey,
+                onFinalStateKey: onFinalStateKey) ? proof : null;
 
             bool AdvanceTo(BattleTurnState checkpoint)
             {
-                string actualKey = keys.Key(checkpoint);
+                string? actualKey = null;
                 while (index < advice.Plan.Steps.Count)
                 {
                     token.ThrowIfCancellationRequested();
                     if (projected.Spawn.Turn > checkpoint.Spawn.Turn) return false;
-                    if (projected.Spawn.Turn == checkpoint.Spawn.Turn && projected.Energy == checkpoint.Energy &&
-                        projected.Spawn.Train.Context?.Cards.Hand.Count == checkpoint.Spawn.Train.Context?.Cards.Hand.Count)
+                    if (FastSameBattleEligible(projected, checkpoint))
                     {
+                        actualKey ??= keys.Key(checkpoint);
                         if (keys.Key(projected) == actualKey) return true;
                         // Automatic turn focus can settle while capture preparation
                         // is pending, before a view callback can be recorded. Match
@@ -160,29 +197,32 @@ namespace MonsterTrain2Poju.Model
 
         private static bool Replay(BattlePlanResult original, BattleTurnState root, bool retainPlans,
             CancellationToken token, out BattlePlanResult plan, out VerifiedAdviceContinuation? proof,
-            VerifiedAdviceContinuation? previous = null, Dictionary<string, Result>? cache = null, string? key = null)
+            VerifiedAdviceContinuation? previous = null, Dictionary<string, Result>? cache = null, string? key = null,
+            string? targetCoreLib = null, string? verifiedRootKey = null, Action<string>? onFinalStateKey = null)
         {
             plan = original; proof = null;
             BattleTurnState state = root;
             RoomOutcome outcome = RoomOutcome.Exchanged;
-            using var continuationKeys = new BattleStateKeys(ignorePreviewCopyAllocator: true);
+            using var continuationKeys = new BattleStateKeys(true, false, targetCoreLib: targetCoreLib);
             var roots = retainPlans && VerifiedAdviceContinuation.CanRetain(plan) ? new List<string>() : null;
-            using var fullKeys = new BattleStateKeys();
+            using var fullKeys = new BattleStateKeys(false, false, targetCoreLib: targetCoreLib);
             var fullRoots = roots == null ? null : new List<string>();
             var unitKeys = roots == null ? null : new List<(string? Actor, string? Target)>();
             VerifiedAdviceContinuation? suffix = roots == null ? null : previous?.ForReplay(plan);
+            int stepIndex = 0;
             foreach (BattleSearchStep step in plan.Steps)
             {
                 token.ThrowIfCancellationRequested();
                 if (roots != null)
                 {
-                    string fullKey = fullKeys.Key(state);
+                    string fullKey = stepIndex == 0 && verifiedRootKey != null ? verifiedRootKey : fullKeys.Key(state);
                     proof = suffix?.JoinAt(plan, fullKey, roots, fullRoots!, unitKeys!);
                     if (proof != null) { state = plan.State; break; }
                     roots.Add(continuationKeys.Key(state));
                     fullRoots!.Add(fullKey);
                     unitKeys!.Add(VerifiedAdviceContinuation.CaptureUnitKeys(state, step));
                 }
+                stepIndex++;
                 if (step.IsEndTurn)
                 {
                     BattleTurnResult next = BattleTurnModel.EndTurn(state, step.RelentlessDecisions);
@@ -201,6 +241,7 @@ namespace MonsterTrain2Poju.Model
             plan = Reused(plan, state);
             if (roots != null && proof == null)
                 proof = new VerifiedAdviceContinuation(plan, roots.ToArray(), fullRoots!.ToArray(), unitKeys!.ToArray());
+            onFinalStateKey?.Invoke(fullKeys.Key(state));
             // Preview allocators can advance on every browse. Bound retained
             // calibration graphs even if none of those exact roots repeat.
             if (cache != null && key != null)

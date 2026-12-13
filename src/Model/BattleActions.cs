@@ -699,6 +699,7 @@ namespace MonsterTrain2Poju.Model
                 position = action.PlayerPosition == -1 ? players.Length : action.PlayerPosition;
                 return null;
             }
+            (int Index, CardActionEffect Effect)? deferredChooseDiscard = null;
             if (rule.Effect == "SpawnMonster")
             {
                 string? callbackError = RunBeforePlayCallbacks();
@@ -958,13 +959,23 @@ namespace MonsterTrain2Poju.Model
                 }
                 spellInput = CardSpellModel.WithContext(spellInput, HivemindTurnUpgrade.ObserveInfestedRandomCastTests(
                     spellInput, target, spellInput.Context!, rule));
+                // Native CardManager.SelectCardFromHand only invokes cardChosenCallback synchronously
+                // when exactly one card remains in hand. With 2+ cards in hand, ShowHandSelection
+                // returns immediately so OnCardPlayed discards the played spell BEFORE the player's
+                // chosen discard enters the discard pile ([playedCard, chosenCard]).
+                bool deferAsyncChooseDiscard = rule.Effect == "Spell" && rule.Destination == "Discard" &&
+                    rule.OnCastEffects.Count == 0 && rule.Effects.Count > 0 &&
+                    rule.Effects[rule.Effects.Count - 1] is { Type: "ChooseDiscard", Value: 0 } &&
+                    !rule.Effects.Take(rule.Effects.Count - 1).Any(effect => effect.Type == "ChooseDiscard");
                 TrainSpellResult result = CardSpellModel.ApplyForCardPlay(spellInput, action.RoomIndex, rule.Effects, action.TargetUnitId,
                     card.InstanceId, source.PlayRules, piles, recursionSelections: action.RecursionSelections
                         .Where(selection => selection.EffectIndex < rule.Effects.Count).ToArray(),
                     mixSelections: action.MixSelections,
                     summonSelections: action.SummonSelections.Where(selection => selection.EffectIndex < rule.Effects.Count).ToArray(),
-                    observeCardChoice: observeCardChoice);
+                    observeCardChoice: observeCardChoice,
+                    deferAsyncChooseDiscard: deferAsyncChooseDiscard);
                 if (!result.Supported) return result.IllegalChoice ? Illegal(result.UnsupportedReason!) : Unsupported(result.UnsupportedReason!);
+                deferredChooseDiscard = result.DeferredChooseDiscard;
                 foreach (CombatEvent damage in result.Events.Where(item => item.Kind == "Spell" && item.Amount > 0))
                     lastDamagedUnitIds.Add(damage.Target);
                 if (spellArmorDamageUnitIds != null)
@@ -1424,6 +1435,25 @@ namespace MonsterTrain2Poju.Model
             MoonPhaseTransitionResult moonReset = GeneratedMoonTrackingModel.CompletePlayerReset(source.Spawn.Train, train);
             if (!moonReset.Supported) return Unsupported(moonReset.UnsupportedReason!);
             train = moonReset.State!; context = train.Context!;
+            if (deferredChooseDiscard is { } deferredChoice && !terminal)
+            {
+                IReadOnlyList<int>? selectedIds = action.RecursionSelections
+                    .FirstOrDefault(selection => selection.EffectIndex == deferredChoice.Index)?.CardInstanceIds;
+                TrainSpellResult chosenResult = CardSpellModel.ApplyDeferredChooseDiscard(train, action.RoomIndex,
+                    deferredChoice.Effect, deferredChoice.Index, card.InstanceId, outputPlayRules, piles,
+                    selectedIds?.Count == 1 ? selectedIds[0] : null, observeCardChoice);
+                if (!chosenResult.Supported)
+                    return chosenResult.IllegalChoice ? Illegal(chosenResult.UnsupportedReason!) : Unsupported(chosenResult.UnsupportedReason!);
+                piles = chosenResult.OtherPiles?.ToArray() ?? piles;
+                train = chosenResult.State!; context = train.Context!;
+                if (chosenResult.Outcome != RoomOutcome.Exchanged) outcome = chosenResult.Outcome;
+                outputPlayRules = chosenResult.PlayRules ?? outputPlayRules;
+                terminal = outcome == RoomOutcome.BattleWon || outcome == RoomOutcome.PlayerDefeated;
+                TrainCombatResult postChoiceAuras = EnchantmentWorldModel.UpdateAll(train);
+                if (!postChoiceAuras.Supported) return Unsupported(postChoiceAuras.UnsupportedReason!);
+                train = postChoiceAuras.State!; context = train.Context!;
+                piles = context.OtherPiles?.ToArray() ?? piles;
+            }
             if (source.CanonicalPhysicalReferences && context.SpawnPoints != null &&
                 rule.Effects.Any(effect => effect.Type == "AttackWithUnit"))
             {

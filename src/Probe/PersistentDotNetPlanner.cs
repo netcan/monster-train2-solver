@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -259,6 +260,127 @@ namespace MonsterTrain2Poju.Probe
                 }
                 output = null;
                 return false;
+            }
+        }
+
+        internal DaemonReuseResult TryReuse(BattleAdvice candidate,
+            IReadOnlyList<SelectionAdviceReuse.Observation> observations, BattleTurnState actualRoot,
+            string actualRootKey, CancellationToken token)
+        {
+            if (!IsAvailable) return DaemonReuseResult.Unavailable;
+            token.ThrowIfCancellationRequested();
+
+            long requestId = Interlocked.Increment(ref nextRequestId);
+            try
+            {
+                EnsureStarted();
+                var wireObservations = new PlannerWorkerProtocol.WireObservation[observations.Count];
+                for (int i = 0; i < observations.Count; i++)
+                {
+                    SelectionAdviceReuse.Observation obs = observations[i];
+                    if (obs.Root == null)
+                        wireObservations[i] = new PlannerWorkerProtocol.WireObservation { Room = obs.Room };
+                    else if (ReferenceEquals(obs.Root, actualRoot))
+                        wireObservations[i] = new PlannerWorkerProtocol.WireObservation { Room = -1, IsActualRoot = true };
+                    else
+                        wireObservations[i] = new PlannerWorkerProtocol.WireObservation { Room = -1, Root = obs.Root };
+                }
+
+                var request = new PlannerWorkerProtocol.RequestMessage
+                {
+                    Type = "reuse",
+                    RequestId = requestId,
+                    RootKey = actualRootKey,
+                    CandidateRootKey = candidate.RootKey,
+                    CandidateSteps = candidate.Plan.Steps.Count,
+                    CandidateScore = candidate.Plan.Score,
+                    CoreLibAssemblyName = typeof(int).Assembly.FullName,
+                    Root = actualRoot,
+                    Observations = wireObservations
+                };
+
+                SendFrame(request);
+
+                const int hardTimeoutMs = 15000;
+                int timedOutFlag = 0;
+                using var watchdog = new Timer(_ =>
+                {
+                    Interlocked.Exchange(ref timedOutFlag, 1);
+                    TrySendCancel(requestId);
+                    ResetProcess(forceKill: true);
+                }, null, hardTimeoutMs, Timeout.Infinite);
+
+                using var cancelReg = token.Register(() => TrySendCancel(requestId));
+
+                Stream? reader = stdout;
+                if (reader == null) throw new IOException("Worker stdout closed.");
+
+                while (true)
+                {
+                    PlannerWorkerProtocol.ResponseMessage? resp = PlannerWorkerProtocol.ReadFrame<PlannerWorkerProtocol.ResponseMessage>(reader);
+                    if (resp == null)
+                    {
+                        if (token.IsCancellationRequested) token.ThrowIfCancellationRequested();
+                        throw new IOException(Volatile.Read(ref timedOutFlag) == 1
+                            ? "Worker reuse exceeded hard deadline." : "Worker exited unexpectedly during reuse.");
+                    }
+                    if (resp.RequestId != requestId) continue;
+
+                    if (resp.Type == "cancelled")
+                    {
+                        token.ThrowIfCancellationRequested();
+                        throw new OperationCanceledException();
+                    }
+                    if (resp.Type == "cache-miss")
+                    {
+                        consecutiveFailures = 0;
+                        return DaemonReuseResult.Unavailable;
+                    }
+                    if (resp.Type == "miss")
+                    {
+                        consecutiveFailures = 0;
+                        return DaemonReuseResult.Miss;
+                    }
+                    if (resp.Type == "error")
+                    {
+                        if (resp.PlannerFault)
+                        {
+                            logWarn?.Invoke("POJU-DOTNET-WORKER reuse planner fault (daemon kept warm): " + (resp.Error ?? "unknown"));
+                            return DaemonReuseResult.Unavailable;
+                        }
+                        throw new InvalidOperationException("Worker reuse error: " + (resp.Error ?? "unknown"));
+                    }
+                    if (resp.Type == "result")
+                    {
+                        token.ThrowIfCancellationRequested();
+                        consecutiveFailures = 0;
+                        if (resp.Verified && TryDecodeVerified(resp, actualRootKey, out VerifiedSearchOutput? verified) &&
+                            verified?.Continuation != null)
+                        {
+                            return DaemonReuseResult.Matched(verified.Plan, verified.Continuation,
+                                resp.ReusedSelection, resp.SamePosition);
+                        }
+                        logWarn?.Invoke("POJU-DOTNET-WORKER reuse failed integrity check; falling back locally.");
+                        return DaemonReuseResult.Unavailable;
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception error)
+            {
+                if (token.IsCancellationRequested) throw new OperationCanceledException(token);
+                int failures = Interlocked.Increment(ref consecutiveFailures);
+                logWarn?.Invoke("POJU-DOTNET-WORKER reuse fallback (" + failures + "/2): " + error.Message);
+                ResetProcess(forceKill: true);
+                if (failures >= 2)
+                {
+                    permanentlyDisabled = true;
+                    logWarn?.Invoke("POJU-DOTNET-WORKER disabled for this session; using in-process planner.");
+                }
+                return DaemonReuseResult.Unavailable;
             }
         }
 

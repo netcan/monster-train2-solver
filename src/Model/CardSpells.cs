@@ -35,18 +35,21 @@ namespace MonsterTrain2Poju.Model
         internal IReadOnlyList<RoomCombatModel.QueuedCharacterTrigger> PendingCallbacks { get; }
         internal IReadOnlyList<NextDrawUpgradeRule>? DiscardDrawUpgrades { get; }
         internal bool IllegalChoice { get; }
+        internal (int Index, CardActionEffect Effect)? DeferredChooseDiscard { get; }
         public bool Supported => State != null;
         internal TrainSpellResult(TrainCombatState? state, RoomOutcome outcome, IReadOnlyList<CombatEvent> events, string? error = null,
             IReadOnlyList<SpellTargetCollection>? collections = null, IReadOnlyList<CardPileState>? otherPiles = null,
             IReadOnlyList<RoomCombatModel.QueuedCharacterTrigger>? pendingCallbacks = null, IReadOnlyList<CombatUnit>? retainedUnits = null,
-            BattlePlayRules? playRules = null, IReadOnlyList<NextDrawUpgradeRule>? discardDrawUpgrades = null, bool illegalChoice = false)
+            BattlePlayRules? playRules = null, IReadOnlyList<NextDrawUpgradeRule>? discardDrawUpgrades = null, bool illegalChoice = false,
+            (int Index, CardActionEffect Effect)? deferredChooseDiscard = null)
         { State = state; Outcome = outcome; Events = Array.AsReadOnly(events.ToArray()); UnsupportedReason = error; IllegalChoice = illegalChoice;
             TargetCollections = Array.AsReadOnly((collections ?? Array.Empty<SpellTargetCollection>()).ToArray());
             RetainedUnits = Array.AsReadOnly((retainedUnits ?? Array.Empty<CombatUnit>()).ToArray());
             OtherPiles = otherPiles == null ? null : Array.AsReadOnly(otherPiles.ToArray());
             PlayRules = playRules;
             DiscardDrawUpgrades = discardDrawUpgrades == null ? null : Array.AsReadOnly(discardDrawUpgrades.ToArray());
-            PendingCallbacks = Array.AsReadOnly((pendingCallbacks ?? Array.Empty<RoomCombatModel.QueuedCharacterTrigger>()).ToArray()); }
+            PendingCallbacks = Array.AsReadOnly((pendingCallbacks ?? Array.Empty<RoomCombatModel.QueuedCharacterTrigger>()).ToArray());
+            DeferredChooseDiscard = deferredChooseDiscard; }
     }
 
     public static class CardSpellModel
@@ -176,7 +179,8 @@ namespace MonsterTrain2Poju.Model
             IReadOnlyList<int>? priorTargets = null, int? abilityRoomIndex = null, bool resolveLiveEffects = true,
             CombatUnit? retainedDropTarget = null, IReadOnlyList<int>? onCastEffectGroupSizes = null,
             IReadOnlyList<SummonChoiceSelection>? summonSelections = null,
-            Action<int, CardActionEffect, CombatContext>? observeCardChoice = null)
+            Action<int, CardActionEffect, CombatContext>? observeCardChoice = null,
+            bool deferAsyncChooseDiscard = false)
         {
             string? groupError = CardTriggerGroupModel.Validate(onCastEffectGroupSizes, effects.Count);
             if (groupError != null) return UnsupportedTrain(groupError);
@@ -217,7 +221,37 @@ namespace MonsterTrain2Poju.Model
                 resolveLiveEffects: resolveLiveEffects, observeCardChoice: observeCardChoice,
                 effectGroupEnds: onCastEffectGroupSizes == null ? null : CardTriggerGroupModel.Ends(onCastEffectGroupSizes),
                 previewDropOverride: groupedRule == null ? null : groupedRule.Effects.Any(effect =>
-                    effect.Target is "DropTargetCharacter" or "RoomExceptDropTarget" or "Self"));
+                    effect.Target is "DropTargetCharacter" or "RoomExceptDropTarget" or "Self"),
+                deferAsyncChooseDiscard: deferAsyncChooseDiscard);
+        }
+
+        internal static TrainSpellResult ApplyDeferredChooseDiscard(TrainCombatState source, int roomIndex,
+            CardActionEffect effect, int effectIndex, int sourceCardId, BattlePlayRules? definitions,
+            IReadOnlyList<CardPileState>? otherPiles, int? selectedCardId,
+            Action<int, CardActionEffect, CombatContext>? observeCardChoice = null)
+        {
+            TrainCombatState state = source;
+            RoomOutcome outcome = RoomOutcome.Exchanged;
+            var events = new List<CombatEvent>();
+            HandRemovalResult Treasure(CombatContext context, int cardId)
+            {
+                if (definitions == null)
+                    return new HandRemovalResult(null, null, Array.Empty<CardToken>(), 0,
+                        "Treasure casting requires complete definitions.");
+                TrainSpellResult cast = IndirectSpellModel.Apply(WithContext(state, context), cardId, definitions);
+                if (!cast.Supported) return new HandRemovalResult(null, null, Array.Empty<CardToken>(), 0, cast.UnsupportedReason);
+                state = cast.State!;
+                events.AddRange(cast.Events);
+                if (cast.Outcome != RoomOutcome.Exchanged) outcome = cast.Outcome;
+                return new HandRemovalResult(state.Context, state.Context!.OtherPiles, Array.Empty<CardToken>(), 0);
+            }
+            CombatContext inputContext = otherPiles == null ? state.Context! : state.Context!.WithOtherPiles(otherPiles);
+            observeCardChoice?.Invoke(effectIndex, effect, inputContext);
+            CardChooseDiscardResult chosen = CardChooseDiscardModel.Apply(inputContext, effect, sourceCardId,
+                effectIndex, definitions, roomIndex, selectedCardId, onTreasure: Treasure);
+            if (!chosen.Supported) return UnsupportedTrain(chosen.UnsupportedReason!);
+            state = WithContext(state, chosen.Context!);
+            return new TrainSpellResult(state, outcome, events, otherPiles: chosen.OtherPiles ?? state.Context!.OtherPiles);
         }
 
         internal static TrainSpellResult ApplyCachedEffects(TrainCombatState source, int roomIndex, IReadOnlyList<CardActionEffect> effects,
@@ -423,7 +457,8 @@ namespace MonsterTrain2Poju.Model
             int? abilityRoomIndex = null, bool duringRoomPreCombat = false,
             bool? previewDropOverride = null, IReadOnlyList<int>? effectGroupEnds = null,
             IReadOnlyList<SummonChoiceSelection>? summonSelections = null,
-            Action<int, CardActionEffect, CombatContext>? observeCardChoice = null)
+            Action<int, CardActionEffect, CombatContext>? observeCardChoice = null,
+            bool deferAsyncChooseDiscard = false)
         {
             if (summonSelections?.Any(selection => selection.EffectIndex < 0 || selection.EffectIndex >= effects.Count ||
                     effects[selection.EffectIndex].Type != "SummonChoice" || string.IsNullOrEmpty(selection.CardDataId)) == true ||
@@ -468,6 +503,7 @@ namespace MonsterTrain2Poju.Model
             var retained = new Dictionary<int, CombatUnit>();
             int lastSacrificedUnitId = 0;
             string? routingError = null;
+            (int Index, CardActionEffect Effect)? deferredChooseDiscard = null;
             HandRemovalResult Treasure(CombatContext context, int cardId)
             {
                 if (definitions == null || callbacks.Count > 0 || pendingDeadRooms.Count > 0)
@@ -943,6 +979,17 @@ namespace MonsterTrain2Poju.Model
                 }
                 if (effect.Type == "ChooseDiscard")
                 {
+                    if (deferAsyncChooseDiscard && effect.Value == 0 && index == effects.Count - 1 &&
+                        state.Context!.Cards.Hand.Count > 1 &&
+                        outcome != RoomOutcome.BattleWon && outcome != RoomOutcome.PlayerDefeated)
+                    {
+                        IReadOnlyList<int> eligible = CardChooseDiscardModel.EligibleCards(state.Context!, effect, sourceCardId, out string? chooseError);
+                        if (chooseError == null && eligible.Count > 0)
+                        {
+                            deferredChooseDiscard = (index, effect);
+                            continue;
+                        }
+                    }
                     IReadOnlyList<int>? selectedIds = recursionSelections?.FirstOrDefault(selection =>
                         selection.EffectIndex == index)?.CardInstanceIds;
                     observeCardChoice?.Invoke(index, effect, state.Context!);
@@ -2357,7 +2404,7 @@ namespace MonsterTrain2Poju.Model
             state = WithContext(state, effectsContext);
             return new TrainSpellResult(state, outcome, events, collections: collections, otherPiles: piles,
                 pendingCallbacks: deferFinalCallbacks ? callbacks : null, retainedUnits: retained.Values.ToArray(), playRules: definitions,
-                discardDrawUpgrades: discardDrawUpgrades);
+                discardDrawUpgrades: discardDrawUpgrades, deferredChooseDiscard: deferredChooseDiscard);
 
             void RouteDeadCard(int cardId)
             {

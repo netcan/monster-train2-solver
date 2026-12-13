@@ -22,7 +22,8 @@ internal static class OfferingTokenFrontierChecks
         Require(keys.Key(bothChoices[selection.CardInstanceIds.Single()].Result.State!) == keys.Key(actual),
             "The recorded choice must reproduce the complete native successor and RNG.");
         int alternateId = selection.CardInstanceIds.Single() == ids[2] ? ids[3] : ids[2];
-        VerifyChoice(root, bothChoices[alternateId], alternateId);
+        VerifyChoice(root, bothChoices[selection.CardInstanceIds.Single()], selection.CardInstanceIds.Single(), expectDeferredAsyncOrder: true);
+        VerifyChoice(root, bothChoices[alternateId], alternateId, expectDeferredAsyncOrder: true);
 
         // Keep the drawn card in the recorded draw pile. Move only the other
         // hand card to discard so the cast lists an initially absent choice.
@@ -47,11 +48,11 @@ internal static class OfferingTokenFrontierChecks
         var onlyDrawnChoice = Candidates(changed);
         Require(onlyDrawnChoice.Count == 1 && onlyDrawnChoice.ContainsKey(ids[3]),
             "With only Offering Token initially in hand, its draw must still be offered for discard.");
-        VerifyChoice(changed, onlyDrawnChoice[ids[3]], ids[3]);
+        VerifyChoice(changed, onlyDrawnChoice[ids[3]], ids[3], expectDeferredAsyncOrder: false);
         using var independent = new BattleStateKeys();
         Require(independent.Key(root) == originalKey && independent.Key(changed) == changedKey,
             "Exploring the in-cast chooser mutated a parent battle or RNG.");
-        Console.WriteLine("OFFERING-TOKEN-FRONTIER PASS: original recorded successor and RNG, both in-cast discard choices and a model-only initial empty-hand control.");
+        Console.WriteLine("OFFERING-TOKEN-FRONTIER PASS: original recorded successor and RNG, both in-cast discard choices (async HandSelectionUI order) and a 1-card auto-select control.");
 
         Dictionary<int, SupportedActionCandidate> Candidates(BattleTurnState state)
         {
@@ -61,14 +62,19 @@ internal static class OfferingTokenFrontierChecks
                 item => item.Action.RecursionSelections.Single(choice => choice.EffectIndex == selection.EffectIndex).CardInstanceIds.Single());
         }
 
-        void VerifyChoice(BattleTurnState state, SupportedActionCandidate candidate, int discarded)
+        void VerifyChoice(BattleTurnState state, SupportedActionCandidate candidate, int discarded, bool expectDeferredAsyncOrder)
         {
             var replay = BattleActionModel.PlayCard(state, candidate.Action);
+            var discardIds = replay.State!.Spawn.Train.Context!.Cards.Discard.Select(card => card.InstanceId).ToArray();
             Require(replay.Supported && replay.Outcome == candidate.Result.Outcome &&
                 keys.Key(replay.State!) == keys.Key(candidate.Result.State!) &&
-                replay.State!.Spawn.Train.Context!.Cards.Discard.Any(card => card.InstanceId == discarded) &&
+                discardIds.Length >= 2 &&
                 !replay.State.Spawn.Train.Context.Cards.Hand.Any(card => card.InstanceId == discarded),
                 "Generated discard action differs from independent full-state and RNG replay.");
+            int[] tail = discardIds[^2..];
+            int[] expectedTail = expectDeferredAsyncOrder ? new[] { ids[1], discarded } : new[] { discarded, ids[1] };
+            Require(tail.SequenceEqual(expectedTail),
+                $"Discard pile tail order mismatch: expected [{string.Join(",", expectedTail)}] got [{string.Join(",", tail)}].");
         }
     }
 

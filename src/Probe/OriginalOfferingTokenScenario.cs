@@ -84,22 +84,52 @@ namespace MonsterTrain2Poju.Probe
         [HarmonyPatch(typeof(CardManager), nameof(CardManager.SelectCardFromHand))]
         private static class AutoSelectPatch
         {
-            [HarmonyPrefix]
-            private static bool Prefix(CardManager __instance, HandSelectionUI.Params parameters, ref IEnumerator __result)
+            [HarmonyPostfix]
+            private static void Postfix(CardManager __instance, HandSelectionUI.Params parameters, bool automaticallySelectLastCard)
             {
-                if (!Enabled || !Prepared || chosenOnce || selectedId <= 0) return true;
-                __result = Select(__instance, parameters);
-                return false;
+                if (!Enabled || !Prepared || chosenOnce || selectedId <= 0) return;
+                if (automaticallySelectLastCard && __instance.GetHand().Count == 1)
+                {
+                    chosenOnce = true;
+                    return;
+                }
+                chosenOnce = true;
+                AllGameManagers.Instance!.GetSaveManager().StartCoroutine(ConfirmViaHandSelectionUi());
             }
         }
 
-        private static IEnumerator Select(CardManager cards, HandSelectionUI.Params parameters)
+        private static IEnumerator ConfirmViaHandSelectionUi()
         {
-            CardState selected = cards.GetHand().Single(card => FullBattleTrace.Active!.CardId(card) == selectedId);
-            if (parameters.filterCallback(selected))
-                throw new InvalidOperationException("Original Offering Token selected card failed the native hand filter.");
-            chosenOnce = true;
-            yield return parameters.cardChosenCallback(selected, cards);
+            AllGameManagers managers = AllGameManagers.Instance!;
+            HandUI handUi = managers.GetHandUI()!;
+            float deadline = UnityEngine.Time.realtimeSinceStartup + 15f;
+            while ((managers.GetReplayManager().IsCardPlaying() || !handUi.IsHandSelectionActive() ||
+                handUi.AreAnyCardsAnimating()) && UnityEngine.Time.realtimeSinceStartup < deadline)
+                yield return null;
+            if (!handUi.IsHandSelectionActive())
+                throw new InvalidOperationException("Original Offering Token hand selection UI did not become active.");
+            List<CardUI> cardUis = handUi.GetCardUIList();
+            CardUI? selectedUi = null;
+            for (int index = 0; index < cardUis.Count; index++)
+            {
+                CardUI ui = cardUis[index];
+                CardState? card = ui == null ? null : ui.GetCardState();
+                if (card != null && FullBattleTrace.Active!.CardId(card) == selectedId)
+                {
+                    if (!handUi.CanSelectCardFromHand(ui))
+                        throw new InvalidOperationException("Original Offering Token selected card failed the native hand filter.");
+                    selectedUi = ui;
+                    break;
+                }
+            }
+            if (selectedUi == null)
+                throw new InvalidOperationException("Original Offering Token selected card was not found in HandSelectionUI.");
+            handUi.SelectCardFromHand(selectedUi);
+            yield return null;
+            HandSelectionUI selectionUi = (HandSelectionUI)AccessTools.Field(typeof(HandUI), "handSelectionUI").GetValue(handUi);
+            Type finishModeType = typeof(HandSelectionUI).GetNestedType("FinishMode", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)!;
+            yield return (IEnumerator)AccessTools.Method(typeof(HandSelectionUI), "Finish")
+                .Invoke(selectionUi, new[] { Enum.Parse(finishModeType, "CardSelected") })!;
         }
 
         private static void Set(object target, string field, object value) => AccessTools.Field(target.GetType(), field).SetValue(target, value);

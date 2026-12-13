@@ -67,6 +67,34 @@ namespace MonsterTrain2Poju.Model
         }
     }
 
+    internal enum DaemonReuseStatus { Unavailable, Miss, Matched }
+
+    internal sealed class DaemonReuseResult
+    {
+        internal static readonly DaemonReuseResult Unavailable = new DaemonReuseResult(DaemonReuseStatus.Unavailable);
+        internal static readonly DaemonReuseResult Miss = new DaemonReuseResult(DaemonReuseStatus.Miss);
+
+        internal DaemonReuseStatus Status { get; }
+        internal BattlePlanResult? Plan { get; }
+        internal VerifiedAdviceContinuation? Continuation { get; }
+        internal bool ReusedSelection { get; }
+        internal bool SamePosition { get; }
+
+        private DaemonReuseResult(DaemonReuseStatus status, BattlePlanResult? plan = null,
+            VerifiedAdviceContinuation? continuation = null, bool reusedSelection = false, bool samePosition = false)
+        {
+            Status = status;
+            Plan = plan;
+            Continuation = continuation;
+            ReusedSelection = reusedSelection;
+            SamePosition = samePosition;
+        }
+
+        internal static DaemonReuseResult Matched(BattlePlanResult plan, VerifiedAdviceContinuation continuation,
+            bool reusedSelection, bool samePosition) =>
+            new DaemonReuseResult(DaemonReuseStatus.Matched, plan, continuation, reusedSelection, samePosition);
+    }
+
     // Owned by the UI thread. Only immutable model snapshots enter the single
     // worker; cancellation never waits on the UI and obsolete work cannot publish.
     public sealed class BattleAdviceSession : IDisposable
@@ -74,6 +102,7 @@ namespace MonsterTrain2Poju.Model
         private readonly Func<BattleTurnState, CancellationToken, BattlePlanResult> search;
         private readonly Func<BattleTurnState, CancellationToken, Action<BattlePlanResult>?, BattlePlanResult>? progressiveSearch;
         private readonly Func<BattleTurnState, string, CancellationToken, Action<VerifiedSearchOutput>?, VerifiedSearchOutput>? verifiedSearch;
+        private readonly Func<BattleAdvice, IReadOnlyList<SelectionAdviceReuse.Observation>, BattleTurnState, string, CancellationToken, DaemonReuseResult>? daemonReuse;
         private readonly Action<BattleTurnState, BattlePlanResult> verify;
         private readonly bool retainPlans;
         private readonly int? endlessActionFloor;
@@ -172,10 +201,12 @@ namespace MonsterTrain2Poju.Model
         }
 
         internal BattleAdviceSession(Func<BattleTurnState, string, CancellationToken, Action<VerifiedSearchOutput>?, VerifiedSearchOutput> verifiedSearch,
-            int? endlessActionFloor = null)
+            int? endlessActionFloor = null,
+            Func<BattleAdvice, IReadOnlyList<SelectionAdviceReuse.Observation>, BattleTurnState, string, CancellationToken, DaemonReuseResult>? daemonReuse = null)
             : this((root, token) => verifiedSearch(root, string.Empty, token, null).Plan, Verify)
         {
             this.verifiedSearch = verifiedSearch ?? throw new ArgumentNullException(nameof(verifiedSearch));
+            this.daemonReuse = daemonReuse;
             retainPlans = true;
             this.endlessActionFloor = endlessActionFloor;
         }
@@ -354,16 +385,78 @@ namespace MonsterTrain2Poju.Model
                             throw new InvalidOperationException(retained == null ? "Captured state differs from its full-state key." :
                                 "Captured state differs from the retained continuation.");
                     }
-                    VerifiedAdviceContinuation? matched = retained?.MatchObserved(root, observations);
-                    if (matched != null && !matched.MatchesFullRoot(key))
-                        matched = SelectionAdviceReuse.ReplayMatched(matched, root, token);
+                    VerifiedAdviceContinuation? matched = null;
+                    bool reusedSelection = false;
+                    bool keepSelectionCache = false;
                     bool exhaustedTurn = candidate != null && ConsumedFinalTurn(candidate, root);
-                    if (matched == null && candidate != null && !exhaustedTurn && !SelectionAdviceReuse.SameBattle(candidate.Root, root))
-                        matched = SelectionAdviceReuse.MatchAfterObservations(candidate, observations, root, token);
-                    bool reusedSelection = matched == null && candidate != null && !exhaustedTurn && SelectionAdviceReuse.TryRebase(candidate, root,
-                        retainPlans, token, out plan, out proof, verifiedRootKey: key);
-                    if (matched == null && !reusedSelection && candidate != null && !exhaustedTurn && retainPlans)
-                        matched = PreviewContinuationReuse.TryMatchAndReplay(candidate, observations, root, key, token);
+
+                    // 1. O(1) exact full-root and cached-selection checks (zero hashing, zero IPC).
+                    if (retained != null)
+                        matched = retained.TryMatchExactFullRoot(root, key, observations);
+                    if (matched == null && candidate != null && !exhaustedTurn)
+                    {
+                        if (candidate.SelectionCache.TryGetValue(key, out SelectionAdviceReuse.Result? cachedSel))
+                        {
+                            plan = SelectionAdviceReuse.CloneReused(cachedSel.Plan);
+                            proof = cachedSel.Proof;
+                            reusedSelection = true;
+                        }
+                        else if (key == candidate.RootKey)
+                        {
+                            candidate.SelectionCache[candidate.RootKey] = new SelectionAdviceReuse.Result(candidate.Plan, candidate.Continuation);
+                            plan = SelectionAdviceReuse.CloneReused(candidate.Plan);
+                            proof = candidate.Continuation;
+                            reusedSelection = true;
+                        }
+                    }
+
+                    // 2. Offload full continuation/selection/preview verification and replay
+                    // to the warm .NET 8 daemon when available and consistent with retained.
+                    bool resolvedByDaemon = false;
+                    if (matched == null && !reusedSelection && candidate != null && !exhaustedTurn &&
+                        retainPlans && daemonReuse != null &&
+                        (retained == null || ReferenceEquals(retained, candidate.Continuation)))
+                    {
+                        DaemonReuseResult daemonResult = daemonReuse(candidate, observations, root, key, token);
+                        if (daemonResult.Status == DaemonReuseStatus.Matched)
+                        {
+                            resolvedByDaemon = true;
+                            if (daemonResult.ReusedSelection)
+                            {
+                                plan = daemonResult.Plan!;
+                                proof = daemonResult.Continuation;
+                                reusedSelection = true;
+                                if (candidate.SelectionCache.Count >= 8) candidate.SelectionCache.Clear();
+                                candidate.SelectionCache[key] = new SelectionAdviceReuse.Result(plan, proof);
+                            }
+                            else
+                            {
+                                matched = daemonResult.Continuation;
+                                keepSelectionCache = daemonResult.SamePosition;
+                            }
+                        }
+                        else if (daemonResult.Status == DaemonReuseStatus.Miss)
+                        {
+                            resolvedByDaemon = true;
+                        }
+                    }
+
+                    // 3. In-process fallback (no daemon, daemon cache-miss, or mismatched retained).
+                    if (matched == null && !reusedSelection && !resolvedByDaemon)
+                    {
+                        matched = retained?.MatchObserved(root, observations);
+                        if (matched != null && !matched.MatchesFullRoot(key))
+                            matched = SelectionAdviceReuse.ReplayMatched(matched, root, token, verifiedRootKey: key);
+                        bool sameBattle = matched == null && candidate != null && !exhaustedTurn &&
+                            SelectionAdviceReuse.SameBattle(candidate.Root, root);
+                        if (matched == null && candidate != null && !exhaustedTurn && !sameBattle)
+                            matched = SelectionAdviceReuse.MatchAfterObservations(candidate, observations, root, token, verifiedRootKey: key);
+                        reusedSelection = matched == null && candidate != null && !exhaustedTurn && sameBattle &&
+                            SelectionAdviceReuse.TryRebase(candidate, root, retainPlans, token, out plan, out proof,
+                                verifiedRootKey: key, assumedSameBattle: true);
+                        if (matched == null && !reusedSelection && candidate != null && !exhaustedTurn && retainPlans)
+                            matched = PreviewContinuationReuse.TryMatchAndReplay(candidate, observations, root, key, token);
+                    }
                     verification.Stop();
                     TimeSpan reuseCheckElapsed = verification.Elapsed;
                     if (reusedSelection)
@@ -500,7 +593,7 @@ namespace MonsterTrain2Poju.Model
                     return new BattleAdvice(root, key, plan, captureElapsed, queued, verification.Elapsed, requestedAt,
                         proof, reusedWinningContinuation: matched?.IsWinning == true, reusedSelection: reusedSelection,
                         reusedContinuation: matched != null, preparationElapsed: preparationElapsed,
-                        selectionCache: reusedSelection || matched != null && retained != null && matched.SamePosition(retained)
+                        selectionCache: reusedSelection || keepSelectionCache || matched != null && retained != null && matched.SamePosition(retained)
                             ? candidate?.SelectionCache : null, reuseCheckElapsed: reuseCheckElapsed,
                         currentActionOnly: currentActionOnly);
                 });
@@ -541,7 +634,7 @@ namespace MonsterTrain2Poju.Model
 
         internal static VerifiedAdviceContinuation? VerifyAndRetain(BattleTurnState root, BattlePlanResult plan,
             bool retain, CancellationToken token = default, string? verifiedRootKey = null, bool currentActionOnly = false,
-            string? targetCoreLib = null)
+            string? targetCoreLib = null, Action<string>? onFinalStateKey = null)
         {
             if (currentActionOnly && (plan.Steps.Count != 1 || plan.Steps[0].IsEndTurn ||
                 !DirectCurrentAction(plan.Steps[0].Action) || plan.Outcome != RoomOutcome.Exchanged))
@@ -572,20 +665,21 @@ namespace MonsterTrain2Poju.Model
                 throw new InvalidOperationException("Whole-battle advice must reach a terminal outcome within its step limit.");
             BattleTurnState replayed = root;
             RoomOutcome outcome = RoomOutcome.Exchanged;
-            using var keys = new BattleStateKeys(false, false, targetCoreLib: targetCoreLib);
-            using var continuationKeys = new BattleStateKeys(true, false, targetCoreLib: targetCoreLib);
-            var roots = retain && VerifiedAdviceContinuation.CanRetain(plan) ? new List<string>() : null;
-            var fullRoots = roots == null ? null : new List<string>();
-            var unitKeys = roots == null ? null : new List<(string? Actor, string? Target)>();
-            foreach (BattleSearchStep step in plan.Steps)
+            bool retainProof = retain && VerifiedAdviceContinuation.CanRetain(plan);
+            using var hasher = retainProof ? new PipelinedKeyHasher(plan.Steps.Count, targetCoreLib, token) : null;
+            using var keys = retainProof ? null : new BattleStateKeys(false, false, targetCoreLib: targetCoreLib);
+            var unitKeys = retainProof ? new (string? Actor, string? Target)[plan.Steps.Count] : null;
+            for (int i = 0; i < plan.Steps.Count; i++)
             {
+                BattleSearchStep step = plan.Steps[i];
                 token.ThrowIfCancellationRequested();
                 if (step.IsEndTurn != (step.Action == null))
                     throw new InvalidOperationException("An advice step must contain exactly one input.");
-                roots?.Add(continuationKeys.Key(replayed));
-                if (fullRoots != null)
-                    fullRoots.Add(fullRoots.Count == 0 && verifiedRootKey != null ? verifiedRootKey : keys.Key(replayed));
-                unitKeys?.Add(VerifiedAdviceContinuation.CaptureUnitKeys(replayed, step));
+                if (hasher != null)
+                {
+                    hasher.Enqueue(i, replayed, i == 0 ? verifiedRootKey : null);
+                    unitKeys![i] = VerifiedAdviceContinuation.CaptureUnitKeys(replayed, step);
+                }
                 if (step.IsEndTurn)
                 {
                     BattleTurnResult next = BattleTurnModel.EndTurn(replayed, step.RelentlessDecisions);
@@ -599,13 +693,28 @@ namespace MonsterTrain2Poju.Model
                     replayed = next.State!; outcome = next.Outcome;
                 }
             }
-            if (keys.Key(plan.State) != keys.Key(replayed) || plan.Outcome != outcome)
+            if (plan.Outcome != outcome)
                 throw new InvalidOperationException("Advice does not reproduce the full planned state.");
             if (plan.Score != BattlePlanner.Evaluate(replayed, outcome))
                 throw new InvalidOperationException("Advice score differs from the replayed state.");
             if (plan.PolicyBaselineScore.HasValue && plan.Score > plan.PolicyBaselineScore.Value)
                 throw new InvalidOperationException("Advice lost its completed policy baseline.");
-            return roots == null ? null : new VerifiedAdviceContinuation(plan, roots.ToArray(), fullRoots!.ToArray(), unitKeys!.ToArray());
+            string plannedKey, replayedKey;
+            if (hasher != null)
+            {
+                hasher.Complete();
+                replayedKey = hasher.HashFull(replayed);
+                plannedKey = hasher.HashFull(plan.State);
+            }
+            else
+            {
+                replayedKey = keys!.Key(replayed);
+                plannedKey = keys.Key(plan.State);
+            }
+            if (plannedKey != replayedKey)
+                throw new InvalidOperationException("Advice does not reproduce the full planned state.");
+            onFinalStateKey?.Invoke(plannedKey);
+            return hasher == null ? null : new VerifiedAdviceContinuation(plan, hasher.Roots, hasher.FullRoots, unitKeys!);
         }
 
         public void Dispose()

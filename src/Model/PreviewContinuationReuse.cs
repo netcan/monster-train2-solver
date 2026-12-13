@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace MonsterTrain2Poju.Model
 {
@@ -13,19 +14,23 @@ namespace MonsterTrain2Poju.Model
     // independently replay and verify the entire remaining suffix from the live root.
     internal static class PreviewContinuationReuse
     {
+        private static readonly bool IsMonoRuntime = Type.GetType("Mono.Runtime") != null;
+
         internal static VerifiedAdviceContinuation? TryMatchAndReplay(BattleAdvice advice,
             IReadOnlyList<SelectionAdviceReuse.Observation> observations, BattleTurnState actual,
-            string verifiedRootKey, CancellationToken token)
+            string verifiedRootKey, CancellationToken token, string? targetCoreLib = null,
+            Action<string>? onFinalStateKey = null)
         {
             if (advice.Plan.Steps.Count == 0 || !VerifiedAdviceContinuation.CanRetain(advice.Plan)) return null;
-            return TryMatchAndReplay(advice, observations, actual, verifiedRootKey, token, refreshPreview: true) ??
+            return TryMatchAndReplay(advice, observations, actual, verifiedRootKey, token, refreshPreview: true, targetCoreLib, onFinalStateKey) ??
                 (observations.Any(observation => observation.Root == null)
-                    ? TryMatchAndReplay(advice, observations, actual, verifiedRootKey, token, refreshPreview: false) : null);
+                    ? TryMatchAndReplay(advice, observations, actual, verifiedRootKey, token, refreshPreview: false, targetCoreLib, onFinalStateKey) : null);
         }
 
         private static VerifiedAdviceContinuation? TryMatchAndReplay(BattleAdvice advice,
             IReadOnlyList<SelectionAdviceReuse.Observation> observations, BattleTurnState actual,
-            string verifiedRootKey, CancellationToken token, bool refreshPreview)
+            string verifiedRootKey, CancellationToken token, bool refreshPreview, string? targetCoreLib,
+            Action<string>? onFinalStateKey)
         {
             BattleTurnState projected = advice.Root;
             int index = 0;
@@ -48,7 +53,7 @@ namespace MonsterTrain2Poju.Model
                 }
             }
             if (!ReferenceEquals(actual, lastMatched) && !AdvanceTo(actual)) return null;
-            return ReplayFromActual(advice.Plan, advice.Continuation, index, projected, actual, verifiedRootKey, token);
+            return ReplayFromActual(advice.Plan, advice.Continuation, index, projected, actual, verifiedRootKey, token, targetCoreLib, onFinalStateKey);
 
             bool AdvanceTo(BattleTurnState checkpoint)
             {
@@ -87,9 +92,21 @@ namespace MonsterTrain2Poju.Model
         {
             if (!FastGameplayCompatible(left, right)) return false;
             if (!TryBuildCanonicalNormalizations(left, right, out var leftNorm, out var rightNorm)) return false;
-            using var leftKeys = new BattleStateKeys(ignorePreviewCopyAllocator: true, ignoreRoomSelection: ignoreRoomSelection, preview: leftNorm);
-            using var rightKeys = new BattleStateKeys(ignorePreviewCopyAllocator: true, ignoreRoomSelection: ignoreRoomSelection, preview: rightNorm);
-            return leftKeys.Key(left) == rightKeys.Key(right);
+            if (!IsMonoRuntime)
+            {
+                Task<string> rightTask = Task.Run(() =>
+                {
+                    using var rightKeys = new BattleStateKeys(ignorePreviewCopyAllocator: true, ignoreRoomSelection: ignoreRoomSelection, preview: rightNorm);
+                    return rightKeys.Key(right);
+                });
+                string leftKey;
+                using (var leftKeys = new BattleStateKeys(ignorePreviewCopyAllocator: true, ignoreRoomSelection: ignoreRoomSelection, preview: leftNorm))
+                    leftKey = leftKeys.Key(left);
+                return leftKey == rightTask.GetAwaiter().GetResult();
+            }
+            using var leftSeq = new BattleStateKeys(ignorePreviewCopyAllocator: true, ignoreRoomSelection: ignoreRoomSelection, preview: leftNorm);
+            using var rightSeq = new BattleStateKeys(ignorePreviewCopyAllocator: true, ignoreRoomSelection: ignoreRoomSelection, preview: rightNorm);
+            return leftSeq.Key(left) == rightSeq.Key(right);
         }
 
         private static bool TryMatchState(BattleTurnState projected, BattleTurnState checkpoint, out BattleTurnState aligned)
@@ -301,17 +318,18 @@ namespace MonsterTrain2Poju.Model
 
         private static VerifiedAdviceContinuation? ReplayFromActual(BattlePlanResult original,
             VerifiedAdviceContinuation? previous, int offset, BattleTurnState expectedStart,
-            BattleTurnState actualRoot, string verifiedRootKey, CancellationToken token)
+            BattleTurnState actualRoot, string verifiedRootKey, CancellationToken token,
+            string? targetCoreLib, Action<string>? onFinalStateKey)
         {
             int count = original.Steps.Count - offset;
             if (count <= 0) return null;
             if (TryBuildExpectedToActualMap(expectedStart, actualRoot, out var expectedToActual, out int expectedNextUnitId, out int delta))
             {
                 VerifiedAdviceContinuation? fast = ReplaySingle(original, previous, offset, actualRoot, verifiedRootKey,
-                    expectedToActual, expectedNextUnitId, delta, token);
+                    expectedToActual, expectedNextUnitId, delta, token, targetCoreLib, onFinalStateKey);
                 if (fast != null) return fast;
             }
-            return ReplayLockstep(original, offset, expectedStart, actualRoot, verifiedRootKey, token);
+            return ReplayLockstep(original, offset, expectedStart, actualRoot, verifiedRootKey, token, targetCoreLib, onFinalStateKey);
         }
 
         private static bool TryBuildExpectedToActualMap(BattleTurnState expected, BattleTurnState actual,
@@ -334,15 +352,13 @@ namespace MonsterTrain2Poju.Model
 
         private static VerifiedAdviceContinuation? ReplaySingle(BattlePlanResult original,
             VerifiedAdviceContinuation? previous, int offset, BattleTurnState actualRoot, string verifiedRootKey,
-            Dictionary<int, int> expectedToActual, int expectedNextUnitId, int delta, CancellationToken token)
+            Dictionary<int, int> expectedToActual, int expectedNextUnitId, int delta, CancellationToken token,
+            string? targetCoreLib, Action<string>? onFinalStateKey)
         {
             int count = original.Steps.Count - offset;
             var remappedSteps = new BattleSearchStep[count];
-            var roots = new string[count];
-            var fullRoots = new string[count];
             var unitKeys = new (string? Actor, string? Target)[count];
-            using var fullKeys = new BattleStateKeys();
-            using var continuationKeys = new BattleStateKeys(ignorePreviewCopyAllocator: true);
+            using var hasher = new PipelinedKeyHasher(count, targetCoreLib, token);
 
             BattleTurnState state = actualRoot;
             RoomOutcome outcome = RoomOutcome.Exchanged;
@@ -376,8 +392,7 @@ namespace MonsterTrain2Poju.Model
                     }
                 }
                 remappedSteps[i] = mappedStep;
-                roots[i] = continuationKeys.Key(state);
-                fullRoots[i] = i == 0 ? verifiedRootKey : fullKeys.Key(state);
+                hasher.Enqueue(i, state, i == 0 ? verifiedRootKey : null);
                 unitKeys[i] = VerifiedAdviceContinuation.CaptureUnitKeys(state, mappedStep);
 
                 if (step.IsEndTurn)
@@ -399,7 +414,9 @@ namespace MonsterTrain2Poju.Model
             if (outcome != original.Outcome) return null;
             if (BattlePlanner.Evaluate(state, outcome) != original.Score) return null;
             if (!TryMatchState(original.State, state, out _)) return null;
-            return BuildContinuation(original, offset, state, outcome, remappedSteps, roots, fullRoots, unitKeys);
+            hasher.Complete();
+            onFinalStateKey?.Invoke(hasher.HashFull(state));
+            return BuildContinuation(original, offset, state, outcome, remappedSteps, hasher.Roots, hasher.FullRoots, unitKeys);
 
             int MapProjectedId(int id)
             {
@@ -411,15 +428,13 @@ namespace MonsterTrain2Poju.Model
         }
 
         private static VerifiedAdviceContinuation? ReplayLockstep(BattlePlanResult original, int offset,
-            BattleTurnState expectedStart, BattleTurnState actualRoot, string verifiedRootKey, CancellationToken token)
+            BattleTurnState expectedStart, BattleTurnState actualRoot, string verifiedRootKey, CancellationToken token,
+            string? targetCoreLib, Action<string>? onFinalStateKey)
         {
             int count = original.Steps.Count - offset;
             var remappedSteps = new BattleSearchStep[count];
-            var roots = new string[count];
-            var fullRoots = new string[count];
             var unitKeys = new (string? Actor, string? Target)[count];
-            using var fullKeys = new BattleStateKeys();
-            using var continuationKeys = new BattleStateKeys(ignorePreviewCopyAllocator: true);
+            using var hasher = new PipelinedKeyHasher(count, targetCoreLib, token);
 
             BattleTurnState expected = expectedStart;
             BattleTurnState state = actualRoot;
@@ -449,8 +464,7 @@ namespace MonsterTrain2Poju.Model
                     }
                 }
                 remappedSteps[i] = mappedStep;
-                roots[i] = continuationKeys.Key(state);
-                fullRoots[i] = i == 0 ? verifiedRootKey : fullKeys.Key(state);
+                hasher.Enqueue(i, state, i == 0 ? verifiedRootKey : null);
                 unitKeys[i] = VerifiedAdviceContinuation.CaptureUnitKeys(state, mappedStep);
 
                 if (step.IsEndTurn)
@@ -477,7 +491,9 @@ namespace MonsterTrain2Poju.Model
             if (BattlePlanner.Evaluate(state, outcome) != original.Score) return null;
             if (!TryMatchState(expected, state, out _) || !TryMatchState(original.State, state, out _))
                 return null;
-            return BuildContinuation(original, offset, state, outcome, remappedSteps, roots, fullRoots, unitKeys);
+            hasher.Complete();
+            onFinalStateKey?.Invoke(hasher.HashFull(state));
+            return BuildContinuation(original, offset, state, outcome, remappedSteps, hasher.Roots, hasher.FullRoots, unitKeys);
         }
 
         private static VerifiedAdviceContinuation BuildContinuation(BattlePlanResult original, int offset,

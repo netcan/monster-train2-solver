@@ -894,24 +894,55 @@ namespace MonsterTrain2Poju.Probe
         [HarmonyPatch(typeof(CardManager), nameof(CardManager.SelectCardFromHand))]
         private static class HandChoicePatch
         {
-            [HarmonyPrefix]
-            private static bool Prefix(CardManager __instance, HandSelectionUI.Params parameters, ref IEnumerator __result)
+            [HarmonyPostfix]
+            private static void Postfix(CardManager __instance, HandSelectionUI.Params parameters, bool automaticallySelectLastCard)
             {
-                if (!ChoiceActive) return true;
-                __result = SelectHand(__instance, parameters);
-                return false;
+                if (!ChoiceActive) return;
+                if (automaticallySelectLastCard && __instance.GetHand().Count == 1)
+                {
+                    int autoId = FullBattleTrace.Active!.CardId(__instance.GetHand()[0]);
+                    if (!expectedChoiceCards.Remove(autoId))
+                        throw new InvalidOperationException("Native auto-selected last hand card " + autoId + " was not in published choices.");
+                    log!.LogInfo("PLAYER-ADVISOR-CHOICE-PASS kind=hand card=" + autoId + " auto=true");
+                    return;
+                }
+                AllGameManagers.Instance!.GetSaveManager().StartCoroutine(SelectHandViaUi());
             }
         }
 
-        private static IEnumerator SelectHand(CardManager cards, HandSelectionUI.Params parameters)
+        private static IEnumerator SelectHandViaUi()
         {
-            CardState chosen = expectedChoiceCards.Select(id => cards.GetHand().FirstOrDefault(card =>
-                FullBattleTrace.Active!.CardId(card) == id && !parameters.filterCallback(card))).FirstOrDefault(card => card != null)
-                ?? throw new InvalidOperationException("Published hand choice is absent or rejected by the native filter.");
-            int id = FullBattleTrace.Active!.CardId(chosen);
-            expectedChoiceCards.Remove(id);
-            log!.LogInfo("PLAYER-ADVISOR-CHOICE-PASS kind=hand card=" + id);
-            yield return parameters.cardChosenCallback(chosen, cards);
+            AllGameManagers managers = AllGameManagers.Instance!;
+            HandUI handUi = managers.GetHandUI()!;
+            float deadline = Time.realtimeSinceStartup + 15f;
+            while ((managers.GetReplayManager().IsCardPlaying() || !handUi.IsHandSelectionActive() ||
+                handUi.AreAnyCardsAnimating()) && Time.realtimeSinceStartup < deadline)
+                yield return null;
+            Require(handUi.IsHandSelectionActive(), "Native hand selection UI did not become active for published hand choice.");
+            List<CardUI> cardUis = handUi.GetCardUIList();
+            CardUI? chosenUi = null;
+            int chosenId = 0;
+            foreach (int id in expectedChoiceCards.ToArray())
+            {
+                for (int index = 0; index < cardUis.Count; index++)
+                {
+                    CardUI ui = cardUis[index];
+                    CardState? card = ui == null ? null : ui.GetCardState();
+                    if (card != null && FullBattleTrace.Active!.CardId(card) == id && handUi.CanSelectCardFromHand(ui))
+                    { chosenUi = ui; chosenId = id; break; }
+                }
+                if (chosenUi != null) break;
+            }
+            if (chosenUi == null)
+                throw new InvalidOperationException("Published hand choice is absent or rejected by the native filter.");
+            expectedChoiceCards.Remove(chosenId);
+            log!.LogInfo("PLAYER-ADVISOR-CHOICE-PASS kind=hand card=" + chosenId);
+            handUi.SelectCardFromHand(chosenUi);
+            yield return null;
+            HandSelectionUI selectionUi = (HandSelectionUI)AccessTools.Field(typeof(HandUI), "handSelectionUI").GetValue(handUi);
+            Type finishModeType = typeof(HandSelectionUI).GetNestedType("FinishMode", BindingFlags.NonPublic | BindingFlags.Public)!;
+            yield return (IEnumerator)AccessTools.Method(typeof(HandSelectionUI), "Finish")
+                .Invoke(selectionUi, new[] { Enum.Parse(finishModeType, "CardSelected") })!;
         }
 
         [HarmonyPatch(typeof(DeckScreen), nameof(DeckScreen.AddDeckScreenCardStateChosenDelegate))]

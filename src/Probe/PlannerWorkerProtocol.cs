@@ -22,13 +22,24 @@ namespace MonsterTrain2Poju.Probe
             NullValueHandling = NullValueHandling.Include
         };
 
+        internal sealed class WireObservation
+        {
+            public int Room { get; set; } = -1;
+            public bool IsActualRoot { get; set; }
+            public BattleTurnState? Root { get; set; }
+        }
+
         internal sealed class RequestMessage
         {
             public string Type { get; set; } = "";
             public long RequestId { get; set; }
             public string? RootKey { get; set; }
+            public string? CandidateRootKey { get; set; }
+            public int CandidateSteps { get; set; }
+            public double? CandidateScore { get; set; }
             public string? CoreLibAssemblyName { get; set; }
             public BattleTurnState? Root { get; set; }
+            public WireObservation[]? Observations { get; set; }
             public int MaxNodes { get; set; }
             public int MaxTurns { get; set; }
             public int BeamWidth { get; set; }
@@ -57,6 +68,8 @@ namespace MonsterTrain2Poju.Probe
             public string? FinalStateKey { get; set; }
             public string? Error { get; set; }
             public bool PlannerFault { get; set; }
+            public bool ReusedSelection { get; set; }
+            public bool SamePosition { get; set; }
             public WirePlan? Plan { get; set; }
             public WireContinuation? Continuation { get; set; }
         }

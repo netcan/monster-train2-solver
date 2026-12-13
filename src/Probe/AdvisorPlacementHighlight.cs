@@ -15,6 +15,10 @@ namespace MonsterTrain2Poju.Probe
     {
         private static readonly FieldInfo? SpawningPointField =
             AccessTools.Field(typeof(RoomState), "spawningToCharacterPoint");
+        private static readonly FieldInfo? UnitAbilityCurrentCharacterField =
+            AccessTools.Field(typeof(UnitAbilitySelectionBehaviour), "currentCharacterState");
+        private static readonly FieldInfo? RoomAbilityOwnerField =
+            AccessTools.Field(typeof(RoomAbilitySelectionBehaviour), "selectedRoomAbilityOwner");
 
         private readonly struct SlotOccupant
         {
@@ -54,6 +58,8 @@ namespace MonsterTrain2Poju.Probe
         private readonly List<SlotOccupant> occupantBuffer = new List<SlotOccupant>(8);
 
         internal CardState? AdvisedCard { get; private set; }
+        internal CharacterState? ActorUnit { get; private set; }
+        internal int? ActivatorRoomIndex { get; private set; }
         internal int RoomIndex { get; private set; } = -1;
         internal int PlayerPosition { get; private set; } = -1;
         internal CharacterState? TargetUnit { get; private set; }
@@ -69,7 +75,16 @@ namespace MonsterTrain2Poju.Probe
         internal void SetTarget(CardState? card, int roomIndex, int playerPosition, CharacterState? targetUnit,
             bool authorized, bool pendingDim)
         {
-            AdvisedCard = card; RoomIndex = roomIndex; PlayerPosition = playerPosition;
+            AdvisedCard = card; ActorUnit = null; ActivatorRoomIndex = null;
+            RoomIndex = roomIndex; PlayerPosition = playerPosition;
+            TargetUnit = targetUnit; Authorized = authorized; PendingDim = pendingDim;
+        }
+
+        internal void SetAbilityTarget(CharacterState? actorUnit, int? activatorRoomIndex, int roomIndex,
+            int playerPosition, CharacterState? targetUnit, bool authorized, bool pendingDim)
+        {
+            AdvisedCard = null; ActorUnit = actorUnit; ActivatorRoomIndex = activatorRoomIndex;
+            RoomIndex = roomIndex; PlayerPosition = playerPosition;
             TargetUnit = targetUnit; Authorized = authorized; PendingDim = pendingDim;
         }
 
@@ -85,15 +100,40 @@ namespace MonsterTrain2Poju.Probe
 
         internal bool Refresh()
         {
-            if (!Authorized || AdvisedCard == null || RoomIndex < 0 || Layer == null) { Hide(); return false; }
+            bool abilityMode = AdvisedCard == null && (ActorUnit != null || ActivatorRoomIndex.HasValue);
+            if (!Authorized || (AdvisedCard == null && !abilityMode) || RoomIndex < 0 || Layer == null) { Hide(); return false; }
             AllGameManagers? managers = AllGameManagers.Instance;
             if (managers == null) { Hide(); return false; }
-            CommonSelectionBehavior? selection = null;
-            try { selection = managers.GetHandUI()?.GetSelectionBehaviour(); } catch { }
-            CardState? selected = null;
-            try { selected = selection?.GetFocusedOrSelectedCardState(); } catch { }
-            if (selection == null || !selection.IsCardSelected() || !ReferenceEquals(selected, AdvisedCard))
-            { Hide(); return false; }
+            HandUI? handUi = managers.GetHandUI();
+            if (!abilityMode)
+            {
+                CommonSelectionBehavior? selection = null;
+                try { selection = handUi?.GetSelectionBehaviour(); } catch { }
+                CardState? selected = null;
+                try { selected = selection?.GetFocusedOrSelectedCardState(); } catch { }
+                if (selection == null || !selection.IsCardSelected() || !ReferenceEquals(selected, AdvisedCard))
+                { Hide(); return false; }
+            }
+            else if (ActorUnit != null)
+            {
+                UnitAbilitySelectionBehaviour? abilitySel = null;
+                try { abilitySel = handUi?.GetUnitAbilitySelectionBehavior(); } catch { }
+                CharacterState? selectedActor = null;
+                try { selectedActor = abilitySel != null ? UnitAbilityCurrentCharacterField?.GetValue(abilitySel) as CharacterState : null; } catch { }
+                if (abilitySel == null || !abilitySel.IsCardSelected() ||
+                    (selectedActor != null && !ReferenceEquals(selectedActor, ActorUnit)))
+                { Hide(); return false; }
+            }
+            else
+            {
+                RoomAbilitySelectionBehaviour? roomSel = null;
+                try { roomSel = handUi?.GetRoomAbilitySelectionBehavior(); } catch { }
+                RoomState? owner = null;
+                try { owner = roomSel != null ? RoomAbilityOwnerField?.GetValue(roomSel) as RoomState : null; } catch { }
+                if (roomSel == null || !roomSel.IsCardSelected() ||
+                    (owner != null && ActivatorRoomIndex.HasValue && owner.GetRoomIndex() != ActivatorRoomIndex.Value))
+                { Hide(); return false; }
+            }
             RoomManager? rooms = managers.GetRoomManager();
             RoomState? room = rooms?.GetRoom(RoomIndex);
             if (rooms == null || room == null) { Hide(); return false; }
@@ -115,7 +155,7 @@ namespace MonsterTrain2Poju.Probe
 
             if (TargetUnit != null)
             {
-                slot = TryBuildTargetUnitSlot(camera, room, TargetUnit, out slotArea);
+                slot = TryBuildTargetUnitSlot(camera, room, TargetUnit, Layer, out slotArea);
                 if (slot) slotCaption = "目标：" + ShortUnitName(TargetUnit);
             }
             else if (PlayerPosition >= 0)
@@ -229,7 +269,7 @@ namespace MonsterTrain2Poju.Probe
                 }
             }
 
-            if (labelText != null) labelText.text = "放第 " + (RoomIndex + 1) + " 层";
+            if (labelText != null) labelText.text = (abilityMode ? "释放到第 " : "放第 ") + (RoomIndex + 1) + " 层";
             if (labelChip != null)
             {
                 labelChip.color = new Color(.05f, .07f, .10f, PendingDim ? .5f : .86f);
@@ -259,7 +299,8 @@ namespace MonsterTrain2Poju.Probe
             return true;
         }
 
-        private bool TryBuildTargetUnitSlot(Camera camera, RoomState room, CharacterState unit, out Rect slotArea)
+        internal static bool TryBuildTargetUnitSlot(Camera camera, RoomState room, CharacterState unit,
+            RectTransform layer, out Rect slotArea)
         {
             slotArea = default;
             SpawnPoint? point = null;
@@ -273,7 +314,7 @@ namespace MonsterTrain2Poju.Probe
             }
             catch { ui = null; }
             if (ui != null && ui.BoxCollider != null && ui.BoxCollider.enabled &&
-                AdvisorGuidanceGeometry.TryProjectWorldBounds(camera, ui.BoxCollider.bounds, Layer, 0f, 2f, out Rect projected))
+                AdvisorGuidanceGeometry.TryProjectWorldBounds(camera, ui.BoxCollider.bounds, layer, 0f, 2f, out Rect projected))
             {
                 // Keep target highlight tightly focused on the selected unit so
                 // wide overlapping colliders on crowded floors do not blur neighbors.
@@ -282,7 +323,7 @@ namespace MonsterTrain2Poju.Probe
                 slotArea = new Rect(projected.center - new Vector2(width * .5f, height * .5f), new Vector2(width, height));
                 return true;
             }
-            if (AdvisorGuidanceGeometry.TryProjectWorldPoint(camera, point.GetPosition(), Layer, out Vector2 center))
+            if (AdvisorGuidanceGeometry.TryProjectWorldPoint(camera, point.GetPosition(), layer, out Vector2 center))
             {
                 slotArea = Rect.MinMaxRect(center.x - 28f, center.y - 10f, center.x + 28f, center.y + 72f);
                 return true;
@@ -485,7 +526,7 @@ namespace MonsterTrain2Poju.Probe
             }
         }
 
-        private static string ShortUnitName(CharacterState unit)
+        internal static string ShortUnitName(CharacterState unit)
         {
             string? raw = null;
             try { raw = unit.GetName(); } catch { }
@@ -496,7 +537,7 @@ namespace MonsterTrain2Poju.Probe
             return trimmed.Length <= 5 ? trimmed : trimmed.Substring(0, 4) + "…";
         }
 
-        private static float EstimateChipWidth(string text, int fontSize, float minWidth, float maxWidth)
+        internal static float EstimateChipWidth(string text, int fontSize, float minWidth, float maxWidth)
         {
             float maxLine = 0f;
             float current = 0f;

@@ -5421,6 +5421,7 @@ namespace MonsterTrain2Poju.Probe
                     BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(combat)) &&
                 NativeDecisionReadiness.CardsDrawn(combat) && !combat.IsRunningTriggerQueue &&
                 !managers.GetReplayManager().IsCardPlaying() &&
+                !(managers.GetHandUI()?.IsHandSelectionActive() ?? false) &&
                 !(managers.GetHandUI()?.AreAnyCardsAnimating() ?? false);
         }
 

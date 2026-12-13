@@ -51,6 +51,7 @@ namespace MonsterTrain2Poju.Probe
         private BattleAdvice? displayed;
         private int tentativeSteps;
         private CardRecursionSelection? pendingCardChoice;
+        private string? pendingCardChoiceVerb;
         private bool showingCardChoice;
         private int displayFrame;
         private long displayedSearches;
@@ -200,7 +201,11 @@ namespace MonsterTrain2Poju.Probe
                         }
                         BattlePlanResult fallbackPlan = ParallelBattlePlanner.Plan(root, localOptions, localWorkers, token);
                         return new VerifiedSearchOutput(fallbackPlan, null, TimeSpan.Zero, alreadyVerified: false);
-                    }, endlessActionFloor: floor);
+                    }, endlessActionFloor: floor,
+                    daemonReuse: (candidate, observations, actualRoot, actualRootKey, token) =>
+                        dotNetPlanner?.IsAvailable == true
+                            ? dotNetPlanner.TryReuse(candidate, observations, actualRoot, actualRootKey, token)
+                            : DaemonReuseResult.Unavailable);
                 }
                 else
                 {
@@ -453,6 +458,7 @@ namespace MonsterTrain2Poju.Probe
             displayed = null;
             tentativeSteps = 0;
             pendingCardChoice = null;
+            pendingCardChoiceVerb = null;
             ClearElixirChoice();
             showingCardChoice = false;
             cardHover.Entries.Clear(); cardHover.Clear();
@@ -646,6 +652,7 @@ namespace MonsterTrain2Poju.Probe
                     var capture = Stopwatch.StartNew();
                     BattleTurnState root = CaptureReadOnly(managers);
                     pendingCardChoice = null;
+                    pendingCardChoiceVerb = null;
                     ClearElixirChoice();
                     lastCapture = root;
                     capture.Stop();
@@ -667,7 +674,7 @@ namespace MonsterTrain2Poju.Probe
             {
                 bool preserveScroll = displayed != null && displayed.IsProgressive && displayed.RootKey == progressive.RootKey;
                 float scroll = preserveScroll ? planScroll.verticalNormalizedPosition : 1;
-                displayed = progressive; tentativeSteps = 0; pendingCardChoice = null;
+                displayed = progressive; tentativeSteps = 0; pendingCardChoice = null; pendingCardChoiceVerb = null;
                 displayFrame = Time.frameCount;
                 displayedSearches = session.SearchCount;
                 string description = Describe(displayed);
@@ -692,7 +699,7 @@ namespace MonsterTrain2Poju.Probe
                     (session.Current.ReusedContinuation || session.Current.ReusedSelection || displayed.IsProgressive) &&
                     (showFullPlan || displayed.Root.Spawn.Turn == session.Current.Root.Spawn.Turn);
                 float scroll = preserveScroll ? planScroll.verticalNormalizedPosition : 1;
-                displayed = session.Current; tentativeSteps = 0; pendingCardChoice = null; Published++;
+                displayed = session.Current; tentativeSteps = 0; pendingCardChoice = null; pendingCardChoiceVerb = null; Published++;
                 if (displayed.ReusedSelection) SelectionReuses++;
                 displayFrame = Time.frameCount;
                 displayedSearches = session.SearchCount;
@@ -1057,6 +1064,7 @@ namespace MonsterTrain2Poju.Probe
             internal bool DirectHandPlay;
             internal bool Matches;
             internal CardRecursionSelection? CardChoice;
+            internal string? CardChoiceVerb;
             internal AdvisorMixChoice? MixChoice;
             internal string? SummonChoice;
             internal bool ObservedElixirAbility;
@@ -1117,11 +1125,28 @@ namespace MonsterTrain2Poju.Probe
                 room, drop?.GetIndexInRoom() ?? -1, targetId);
             if (planned != null && planned.RecursionSelections.Count == 1 && planned.MixSelections.Count == 0 &&
                 planned.SummonSelections.Count == 0 && planned.RecursionSelections[0].CardInstanceIds.Count > 0)
+            {
                 input.CardChoice = planned.RecursionSelections[0];
+                input.CardChoiceVerb = DescribeCardChoiceVerb(displayed.Root.PlayRules, card.GetCardDataID(),
+                    planned.RecursionSelections[0].EffectIndex);
+            }
             if (planned != null && planned.MixSelections.Count > 0 && planned.RecursionSelections.Count == 0 &&
                 planned.SummonSelections.Count == 0)
                 input.MixChoice = new AdvisorMixChoice(planned);
             return input;
+        }
+
+        private static string DescribeCardChoiceVerb(BattlePlayRules? rules, string cardDataId, int effectIndex)
+        {
+            CardPlayRule? rule = rules?.Cards.FirstOrDefault(item => item.DataId == cardDataId);
+            CardActionEffect? effect = rule != null && effectIndex >= 0 && effectIndex < rule.Effects.Count
+                ? rule.Effects[effectIndex] : null;
+            if (effect == null) return "建议选择";
+            if (effect.Type == "ChooseDiscard")
+                return effect.Value == 0 ? "建议弃牌" : effect.Value == 2 ? "建议保留" : "建议消耗";
+            if (effect.Type == "DuplicateCard") return "建议复制";
+            if (effect.Type == "FreezeCard") return "建议永冻";
+            return "建议选择";
         }
 
         private bool ShowPendingCardChoice(AllGameManagers managers)
@@ -1172,6 +1197,7 @@ namespace MonsterTrain2Poju.Probe
             if (accepted && input.Diagnostic != null) journal?.Record(input.Diagnostic);
             if (!accepted || (!input.DirectHandPlay && !input.ObservedElixirAbility)) return;
             pendingCardChoice = null;
+            pendingCardChoiceVerb = null;
             ClearElixirChoice();
             if (input.Advice == null || !ReferenceEquals(displayed, input.Advice) || tentativeSteps != input.Offset ||
                 (!input.Matches && input.CardChoice == null && input.MixChoice == null && input.SummonChoice == null))
@@ -1188,6 +1214,7 @@ namespace MonsterTrain2Poju.Probe
             if (input.CardChoice != null)
             {
                 pendingCardChoice = input.CardChoice;
+                pendingCardChoiceVerb = input.CardChoiceVerb;
                 SetPending(true);
                 return;
             }
