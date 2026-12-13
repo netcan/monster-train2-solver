@@ -2542,3 +2542,37 @@ Release 编译 0 错误 0 警告。
 `d836d25e...64`），配置文件哈希未变（`023c4a57...82`），回执
 `BepInEx/PojuBackups/EndgameSuffixRepair-20261213-123819/installation.json`。
 未跑 Mac 构建与全量千归档回归。
+
+## 肉团预览召唤幽灵续行修复与 Undo/Restart 附魔重置 · 0.2.450 · 2026-12-13
+
+实机 `LogOutput.log`、`advice.jsonl` 及 `g7` / `g23` / `g39` F9 快照定位出三个关联问题并一次修复：
+（1）在 `PreviewContinuationReuse.CollectPreviewGhosts` 中豁免 `Enchantments.RetainedUnits` 内
+`RoomIndex == -1`、`HasStatisticsListener != true`、无附魔光环且在 `SpawnPoints` 中已标记为
+`SpawnedInPreview=true, Current=null, LastKnown=null` 的预览战斗召唤幽灵（如肉团小怪 `MiniFleshweaver`，
+其 `Preview=false, IsDestroyed=false`），修复每次拖牌出牌均失配重算的问题；
+（2）在 `EnchantmentBattleScenario` 中将静态 `observed` 严格绑定至当前 `FullBattleTrace` 并在
+`FullBattleTrace` 构造时同步调用 `ResetAdvisorSession()`，同时对 `retained` 与 `enchanters` 做 `UnitId`
+去重防御，根除 Undo Turn / Restart Battle 后旧单位残留引发的 `Live and retained enchantment identities must be unique.` 永久报错；
+（3）在 `PlannerWorkerProtocol` / `PlannerWorker` / `PersistentDotNetPlanner` 中区分 IPC 错误与模型规划异常（`PlannerFault = true`），避免模型异常误杀或禁用健康的常驻 `.NET 8` 守护进程。详见 [preview-ghost-and-restart-fix.md](preview-ghost-and-restart-fix.md)。
+
+实机验证：`g1 → g7 → g23` 连续 11 步（跨 3 回合、含 19→44 个小肉团与怪物预览幽灵）在 `BattleAdviceSession`
+下归一化 SHA-256 全程逐字节一致，`searches=1` 全程零重算续行（`steps=50→47→39`）。离线回归
+`Check-BattleAdvisor`（含新增 7 项负向控制 `PREVIEW-CONTINUATION PASS`、3 次连续 `PlannerFault` 保活
+`DOTNET-WORKER PASS`、`SUFFIX-REPAIR PASS` 与 3 组自然原生对）、`EARLY-STOP PASS`、`STATE-KEY PASS` 全绿。
+
+聚焦原生验收（worker3 实测 `0.2.450.0` Unity Mono ↔ `.NET 8.0.29` 零降级通信）：profile
+`.probe-runs/full-battle-units-spells-and-junk-20261213-145808-a32d75c7`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+四项失败计数全 0、`elapsedSeconds=75.87`、Trace SHA-256
+`c77304708281fe65828615386429eda09892cd649b395882a7a1e97e13e0f258`；
+`PLAYER-ADVISOR-PASS version=0.2.450.0 publications=26`、`PLAYER-GUIDANCE-PASS`、
+`PLAYER-PRESENTATION-PASS`、`NATIVE-BRANCH-CARD-MASK-CAPTURE PASS (836 contexts)`，
+日志实证 `FallbackOrUnavailableCount=0`，3 次搜索全 `stoppedEarly=True pyreHealthBound=80`
+（预热后 `842.0ms`、`verifyMs=54.5ms`），后续 23 步全走 `verified-continuation`，退出零孤儿进程。
+
+安装：2026-12-13 14:59:44（游戏未运行）备份 `0.2.449` 并安装 `0.2.450.0` 插件三 DLL 至
+`BepInEx/plugins/PojuAdvisor/`、6 个 `.NET 8` 守护进程文件至 `BepInEx/PojuAdvisor/worker/`
+（逐字节 SHA-256 校验一致，Advisor `430b766d...34`、双边 Model `619566bb...b1`、PojuPlannerWorker.exe
+`8e2faafd...fe`），配置文件哈希未变（`25b21cba...c6`），回执
+`BepInEx/PojuBackups/PreviewGhostAndRestartFix-20261213-145944/installation.json`。
+未跑 Mac 构建与全量千归档回归。

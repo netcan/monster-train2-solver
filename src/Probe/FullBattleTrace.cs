@@ -223,7 +223,11 @@ namespace MonsterTrain2Poju.Probe
 
         internal FullBattleTrace(ManualLogSource log)
         {
-            if (AdvisorRuntime.PlayerSession) BattleSpawnPointProbe.ResetAdvisorSession();
+            if (AdvisorRuntime.PlayerSession)
+            {
+                BattleSpawnPointProbe.ResetAdvisorSession();
+                EnchantmentBattleScenario.ResetAdvisorSession();
+            }
             this.log = log;
             projection = new UnitPlayModelProbe(log);
             cardCycles = new CardCycleProbe(log, projection);

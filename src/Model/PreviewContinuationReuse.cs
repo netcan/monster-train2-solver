@@ -280,9 +280,17 @@ namespace MonsterTrain2Poju.Model
                 MarkMany(world.TemporaryPreviewUnitIds);
                 foreach (EnchantmentRetainedUnit retained in world.RetainedUnits)
                 {
-                    bool deadPreviewGhost = retained.Preview && retained.RoomIndex == -1 &&
-                        retained.Unit.DeathState?.IsDestroyed == true &&
-                        retained.Unit.DeathState?.HasStatisticsListener != true;
+                    // Preview-only births (both destroyed player monster hovers and
+                    // preview-combat summons such as Fleshweaver mini-spawns) leave
+                    // off-board RetainedUnits without statistics listeners or aura effects
+                    // while SpawnPoints marks them SpawnedInPreview with no Current/LastKnown.
+                    bool hasEnchantmentEffect = retained.Unit.Triggers.Any(trigger =>
+                        trigger.Effects.Any(effect => effect.Enchantment != null));
+                    bool deadPreviewGhost = retained.RoomIndex == -1 &&
+                        retained.Unit.DeathState?.HasStatisticsListener != true &&
+                        !hasEnchantmentEffect &&
+                        ((retained.Preview && retained.Unit.DeathState?.IsDestroyed == true) ||
+                         ghosts.Contains(retained.Unit.Id));
                     if (!deadPreviewGhost) MarkUnit(retained.Unit);
                 }
             }

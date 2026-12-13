@@ -56,6 +56,7 @@ namespace MonsterTrain2Poju.Probe
             public double VerifyElapsedMs { get; set; }
             public string? FinalStateKey { get; set; }
             public string? Error { get; set; }
+            public bool PlannerFault { get; set; }
             public WirePlan? Plan { get; set; }
             public WireContinuation? Continuation { get; set; }
         }

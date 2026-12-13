@@ -118,6 +118,7 @@ namespace MonsterTrain2Poju.PlannerWorker
                 try { previousTask.Wait(TimeSpan.FromSeconds(5)); } catch { }
             }
             CancellationToken token = cts.Token;
+            bool rootVerified = false;
             try
             {
                 token.ThrowIfCancellationRequested();
@@ -131,6 +132,7 @@ namespace MonsterTrain2Poju.PlannerWorker
                     if (actualKey != request.RootKey)
                         throw new InvalidOperationException("Deserialized root key mismatch across IPC boundary.");
                 }
+                rootVerified = true;
 
                 var options = new BattlePlannerOptions(
                     maxNodes: request.MaxNodes,
@@ -264,7 +266,8 @@ namespace MonsterTrain2Poju.PlannerWorker
                 {
                     Type = "error",
                     RequestId = request.RequestId,
-                    Error = error.Message
+                    Error = error.Message,
+                    PlannerFault = rootVerified
                 });
             }
             finally

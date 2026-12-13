@@ -92,6 +92,26 @@ internal static class PreviewContinuationChecks
             BattleAdviceSession.Verify(rapidStep2, session.Current.Plan);
         }
 
+        // 4b. Preview-combat enemy summon ghost (e.g. Fleshweaver MiniFleshweaver):
+        // SpawnedInPreview=true with Current/LastKnown=null, retained at RoomIndex=-1 with
+        // Preview=false and IsDestroyed=false (no statistics listener or aura effect).
+        {
+            BattleTurnState combatSummonHover = WithPreviewGhost(step1, out int summonGhostId,
+                advanceTestRng: true, retainedPreviewFlag: false, retainedDestroyedFlag: false);
+            Require(PreviewContinuationReuse.CollectPreviewGhosts(combatSummonHover).Contains(summonGhostId),
+                "Preview-combat summon ghost (preview=false, destroyed=false) was not detected.");
+            int calls = 0;
+            using var session = new BattleAdviceSession((_, _) =>
+                Interlocked.Increment(ref calls) == 1 ? plan : throw new InvalidOperationException("Unexpected re-search on preview-combat summon ghost."));
+            session.Observe(root, originalKey); Pump(session, BattleAdviceStatus.Ready);
+            session.InvalidateForInput();
+            session.Observe(combatSummonHover, Key(combatSummonHover)); Pump(session, BattleAdviceStatus.Ready);
+            Require(calls == 1 && session.Current!.ReusedContinuation && session.Current.ReusedWinningContinuation &&
+                session.Current.Plan.Steps.Count == steps.Length - 1,
+                "Preview-combat summon ghost broke verified continuation reuse.");
+            BattleAdviceSession.Verify(combatSummonHover, session.Current.Plan);
+        }
+
         // 5. Negative controls: gameplay/RNG/real-unit/live-preview divergences MUST NOT reuse.
         var badEnergy = Copy(hoveredStep1, energy: hoveredStep1.Energy + 1);
         BattleRngStream[] mutatedStreams = hoveredStep1.RngStreams.Select((stream, i) => i == 0
@@ -103,6 +123,7 @@ internal static class PreviewContinuationChecks
         var nonPreviewUnit = WithPreviewGhost(step1, out _, spawnedInPreview: false);
         var occupiedPreviewUnit = WithPreviewGhost(step1, out _, occupySlot: true);
         var referencedGhost = WithContext(hoveredStep1, ctx.WithLastSpawned(ghostId1));
+        var statListenerGhost = WithPreviewGhost(step1, out _, retainedPreviewFlag: false, retainedDestroyedFlag: false, hasStatisticsListener: true);
 
         foreach (var (label, mutated) in new[]
         {
@@ -112,6 +133,7 @@ internal static class PreviewContinuationChecks
             ("NonPreviewUnit", nonPreviewUnit),
             ("OccupiedPreviewUnit", occupiedPreviewUnit),
             ("ReferencedGhost", referencedGhost),
+            ("StatListenerGhost", statListenerGhost),
         })
         {
             int calls = 0;
@@ -123,11 +145,12 @@ internal static class PreviewContinuationChecks
             Require(calls == 2 && session.Current == null, "Negative control falsely reused preview continuation: " + label);
         }
 
-        Console.WriteLine($"PREVIEW-CONTINUATION PASS steps={steps.Length}: hover ghost reuse, consecutive ghosts, hover-cancel, rapid unpolled hover plays, and 6 strict negative controls.");
+        Console.WriteLine($"PREVIEW-CONTINUATION PASS steps={steps.Length}: hover ghost reuse, preview-combat summon ghosts, consecutive ghosts, hover-cancel, rapid unpolled hover plays, and 7 strict negative controls.");
     }
 
     private static BattleTurnState WithPreviewGhost(BattleTurnState source, out int ghostId,
-        bool advanceTestRng = false, bool spawnedInPreview = true, bool occupySlot = false)
+        bool advanceTestRng = false, bool spawnedInPreview = true, bool occupySlot = false,
+        bool retainedPreviewFlag = true, bool retainedDestroyedFlag = true, bool hasStatisticsListener = false)
     {
         CombatContext context = source.Spawn.Train.Context!;
         BattleSpawnPoints points = context.SpawnPoints!;
@@ -144,8 +167,8 @@ internal static class PreviewContinuationChecks
                 template.MaxHealth, template.CanAttack, false, false, Array.Empty<CombatStatus>(),
                 size: template.Size, statusImmunities: template.StatusImmunities, subtypes: template.Subtypes,
                 statusRegistry: template.StatusRegistry,
-                deathState: new UnitDeathState(false, false, false, null, false, false, false, true));
-            var retained = world.RetainedUnits.Append(new EnchantmentRetainedUnit(ghostUnit, -1, true)).ToArray();
+                deathState: new UnitDeathState(false, false, hasStatisticsListener, null, false, false, false, retainedDestroyedFlag));
+            var retained = world.RetainedUnits.Append(new EnchantmentRetainedUnit(ghostUnit, -1, retainedPreviewFlag)).ToArray();
             UnityRng testRng = advanceTestRng ? world.TestRng.Range(0, 100).State : world.TestRng;
             updatedContext = updatedContext.WithEnchantments(new EnchantmentWorld(world.Rooms, world.Movement,
                 world.EnemySlotsPerRoom, retained, world.EnchanterIds, world.AllowUpdates, world.Updating,

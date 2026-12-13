@@ -215,6 +215,15 @@ namespace MonsterTrain2Poju.Probe
                     }
                     if (resp.Type == "error")
                     {
+                        if (resp.PlannerFault)
+                        {
+                            // IPC transport and deserialization succeeded; keep the
+                            // warm .NET 8 daemon alive instead of penalizing it for a
+                            // deterministic model/planner fault on one snapshot.
+                            logWarn?.Invoke("POJU-DOTNET-WORKER planner fault (daemon kept warm): " + (resp.Error ?? "unknown"));
+                            output = null;
+                            return false;
+                        }
                         throw new InvalidOperationException("Worker error: " + (resp.Error ?? "unknown"));
                     }
                     if (resp.Type == "result")

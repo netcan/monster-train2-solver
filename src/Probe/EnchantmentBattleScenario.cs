@@ -23,6 +23,12 @@ namespace MonsterTrain2Poju.Probe
             scenario == "persistent-enchantment-summons" || scenario == "persistent-enchantment-summons-fresh" ||
             scenario == "persistent-enchantment-random-summons" || scenario == "persistent-enchantment-random-summons-fresh";
         private static readonly Dictionary<int, (CharacterState Native, int Room)> observed = new Dictionary<int, (CharacterState, int)>();
+        private static FullBattleTrace? observedTrace;
+        internal static void ResetAdvisorSession()
+        {
+            observed.Clear();
+            observedTrace = null;
+        }
         internal static void Prepare(AllGameManagers managers, ManualLogSource log)
         {
             SaveManager save = managers.GetSaveManager();
@@ -136,6 +142,14 @@ namespace MonsterTrain2Poju.Probe
         }
         internal static EnchantmentWorld CaptureWorld(FullBattleTrace trace)
         {
+            // Scope observed character snapshots strictly to the active trace so
+            // Undo Turn, Restart Battle, and battle transitions never carry stale
+            // pre-reset actors or emit duplicate unit IDs in RetainedUnits.
+            if (!ReferenceEquals(observedTrace, trace))
+            {
+                observed.Clear();
+                observedTrace = trace;
+            }
             TrainCombatState train = trace.CaptureEnchantmentRooms();
             var live = train.Rooms.SelectMany(room => room.Units).Select(unit => unit.Id).ToHashSet();
             foreach (RoomCombatState room in train.Rooms)
@@ -150,15 +164,18 @@ namespace MonsterTrain2Poju.Probe
                 using (new CharacterState.SetAllowDestroyedAccessHelper(native, onlyIfDestroyed: true))
                     observed[trace.UnitId(native)] = (native, native.GetCurrentRoomIndex());
             var retained = new List<EnchantmentRetainedUnit>();
+            var retainedIds = new HashSet<int>();
             var enchanters = new List<int>();
+            var enchanterIds = new HashSet<int>();
             var pendingRemovals = new HashSet<int>();
             foreach (var pair in observed)
             {
                 CharacterState actor = pair.Value.Native;
                 using (new CharacterState.SetAllowDestroyedAccessHelper(actor, true))
                 {
-                    if (actor.IsEnchanter) enchanters.Add(pair.Key);
-                    if (!live.Contains(pair.Key))
+                    int actorId = trace.UnitId(actor);
+                    if (actor.IsEnchanter && enchanterIds.Add(actorId)) enchanters.Add(actorId);
+                    if (!live.Contains(actorId) && retainedIds.Add(actorId))
                     {
                         CombatUnit captured = trace.CaptureUnit(actor);
                         retained.Add(new EnchantmentRetainedUnit(captured, actor.GetCurrentRoomIndex(), actor.PreviewMode));
@@ -169,7 +186,7 @@ namespace MonsterTrain2Poju.Probe
                         // inside ShowKillCam and has not entered that queue.
                         if (captured.Health <= 0 && captured.DeathState?.HasFinishedDying == true &&
                             !actor.PreviewMode && actor.GetSpawnPoint() != null)
-                            pendingRemovals.Add(pair.Key);
+                            pendingRemovals.Add(actorId);
                     }
                 }
             }
@@ -196,8 +213,8 @@ namespace MonsterTrain2Poju.Probe
                     {
                         observed[id] = (native, native.GetCurrentRoomIndex());
                         CombatUnit unit = trace.CaptureUnit(native);
-                        if (!live.Contains(id)) retained.Add(new EnchantmentRetainedUnit(unit, native.GetCurrentRoomIndex(), native.PreviewMode));
-                        if (native.IsEnchanter) enchanters.Add(id);
+                        if (!live.Contains(id) && retainedIds.Add(id)) retained.Add(new EnchantmentRetainedUnit(unit, native.GetCurrentRoomIndex(), native.PreviewMode));
+                        if (native.IsEnchanter && enchanterIds.Add(id)) enchanters.Add(id);
                         foreach (int target in unit.Triggers.SelectMany(trigger => trigger.Effects).Where(effect => effect.Enchantment != null)
                             .SelectMany(effect => effect.Enchantment!.State.PrimaryTargets.Concat(effect.Enchantment.State.PreviewTargets))
                             .Select(target => target.UnitId))

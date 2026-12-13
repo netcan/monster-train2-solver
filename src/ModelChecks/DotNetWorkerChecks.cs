@@ -101,6 +101,20 @@ internal static class DotNetWorkerChecks
         warmWatch.Stop();
         BattleAdviceSession.Verify(root, warmOut!.Plan);
 
+        // 2b. Deterministic model/planner fault (e.g. duplicate retained enchantment IDs) must NOT
+        // kill or disable the healthy warm .NET 8 daemon even across 3 consecutive faults.
+        BattleTurnState badEnchantmentRoot = WithDuplicateRetainedEnchantment(root);
+        string badKey = Key(badEnchantmentRoot);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            bool faultOk = daemon.TrySearch(badEnchantmentRoot, badKey, warmOptions, 2, false, true, CancellationToken.None, null, out _);
+            Require(!faultOk && daemon.IsAvailable && daemon.WorkerPid == workerPid1,
+                $"Planner fault prematurely killed or disabled healthy daemon on attempt {attempt + 1}: available={daemon.IsAvailable} pid={daemon.WorkerPid}/{workerPid1}");
+        }
+        Require(daemon.TrySearch(root, rootKey, warmOptions, 6, false, true, CancellationToken.None, null, out VerifiedSearchOutput? postFaultOut) &&
+            postFaultOut != null && postFaultOut.AlreadyVerified && daemon.WorkerPid == workerPid1,
+            "Daemon did not stay warm and usable after planner faults.");
+
         // 3. External crash triggers clean fallback (returns false without throwing) and allows recovery on next request.
         using (Process killed = Process.GetProcessById(workerPid1))
         {
@@ -126,6 +140,33 @@ internal static class DotNetWorkerChecks
             $"firstProgMs={firstProgressiveMs} firstProgPyre={firstProgressivePyre} warmMs={warmWatch.ElapsedMilliseconds} " +
             $"simulated={advice.Plan.SearchMetrics.SimulatedCandidates} verifyMs={advice.VerificationElapsed.TotalMilliseconds:F1} " +
             "cancelSamePid=true respawnOk=true cleanExit=true");
+    }
+
+    private static BattleTurnState WithDuplicateRetainedEnchantment(BattleTurnState source)
+    {
+        CombatContext ctx = source.Spawn.Train.Context!;
+        EnchantmentWorld world = ctx.Enchantments!;
+        CombatUnit template = source.Spawn.Train.Rooms.SelectMany(r => r.Units).First();
+        CombatUnit offBoardDup = new CombatUnit(source.Spawn.NextUnitId + 100, template.AssetKey, template.Team,
+            template.BaseAttack, template.Health, template.MaxHealth, template.CanAttack, false, false,
+            Array.Empty<CombatStatus>(), size: template.Size);
+        var retained = world.RetainedUnits
+            .Append(new EnchantmentRetainedUnit(offBoardDup, -1, false))
+            .Append(new EnchantmentRetainedUnit(offBoardDup, -1, false)).ToArray();
+        var enchanters = world.EnchanterIds.Append(offBoardDup.Id).Distinct().ToArray();
+        var badWorld = new EnchantmentWorld(world.Rooms, world.Movement, world.EnemySlotsPerRoom,
+            retained, enchanters, allowUpdates: true, world.Updating, world.Preview,
+            world.TestRng, world.AutomaticLifecycle, world.TemporaryPreviewUnitIds);
+        TrainCombatState train = CardSpellModel.WithContext(source.Spawn.Train, ctx.WithEnchantments(badWorld));
+        EnemySpawnState old = source.Spawn;
+        var spawn = new EnemySpawnState(train, old.Waves, old.SelectedGroups, old.Phase, old.Looping, old.Rng,
+            old.NextUnitId, old.Treasures, old.TreasuresRemaining, old.TreasureEnabled, old.FirstTreasureTurn,
+            old.FirstTreasureRoom, old.Turn, old.ExternalInteractions, old.CanonicalDecisionReferences,
+            old.PendingDestroyedUnitIds, old.OuterBoss, old.QueuedOuterBoss, old.QueuedTrueFinalBoss, old.TrueFinalBoss);
+        return new BattleTurnState(spawn, source.Energy, source.EnergyPerTurn, source.DrawPerTurn, source.ForgePoints,
+            source.DragonsHoard, source.MoonPhase, source.RngStreams.ToArray(), source.OtherPiles, source.ExternalInteractions,
+            source.PlayRules, source.BattlePreviewEnabled, source.UiRngIsolated, source.CanonicalDecisionReferences,
+            source.CanonicalPhysicalReferences, source.SelectedRoom, source.MoonPhaseTrackingActive);
     }
 
     private static int PyreHp(BattleTurnState state) => state.Spawn.Train.Rooms.SelectMany(r => r.Units)
