@@ -8338,6 +8338,12 @@ if (args.Length == 2 && args[0] == "--winning-advice-only")
     WinningAdviceChecks.Run(fixture.RootElement);
     return;
 }
+if (args.Length == 2 && args[0] == "--preview-continuation-only")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    PreviewContinuationChecks.Run(fixture.RootElement);
+    return;
+}
 if (args.Length == 2 && args[0] == "--battle-advice-only")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

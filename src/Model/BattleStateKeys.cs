@@ -35,6 +35,7 @@ namespace MonsterTrain2Poju.Model
         private bool disposed;
         private readonly bool ignorePreviewCopyAllocator;
         private readonly bool ignoreRoomSelection;
+        private readonly PreviewNormalization? preview;
 
         public BattleStateKeys() { }
         // UI previews can allocate additional copies between settled captures.
@@ -42,8 +43,51 @@ namespace MonsterTrain2Poju.Model
         // allocator presence, existing copy identities and every RNG remain keyed.
         public BattleStateKeys(bool ignorePreviewCopyAllocator) : this(ignorePreviewCopyAllocator, false) { }
 
-        internal BattleStateKeys(bool ignorePreviewCopyAllocator, bool ignoreRoomSelection)
-        { this.ignorePreviewCopyAllocator = ignorePreviewCopyAllocator; this.ignoreRoomSelection = ignoreRoomSelection; }
+        internal BattleStateKeys(bool ignorePreviewCopyAllocator, bool ignoreRoomSelection,
+            PreviewNormalization? preview = null)
+        { this.ignorePreviewCopyAllocator = ignorePreviewCopyAllocator; this.ignoreRoomSelection = ignoreRoomSelection; this.preview = preview; }
+
+        internal sealed class PreviewNormalization
+        {
+            internal readonly HashSet<int> GhostUnitIds;
+            internal readonly IReadOnlyDictionary<int, int> UnitIdMap;
+
+            internal PreviewNormalization(HashSet<int> ghostUnitIds, IReadOnlyDictionary<int, int> unitIdMap)
+            { GhostUnitIds = ghostUnitIds; UnitIdMap = unitIdMap; }
+
+            internal int MapUnitId(int id) => id <= 0 ? id :
+                UnitIdMap.TryGetValue(id, out int mapped) ? mapped : id + 1000000;
+            internal int? MapNullableUnitId(int? id) => id.HasValue ? MapUnitId(id.Value) : (int?)null;
+            internal IReadOnlyList<int>? MapUnitIds(IReadOnlyList<int>? ids) =>
+                ids == null ? null : Array.AsReadOnly(ids.Select(MapUnitId).ToArray());
+
+            internal int MapNextUnitId(int nextUnitId)
+            {
+                int removed = 0;
+                foreach (int ghost in GhostUnitIds)
+                    if (ghost > 0 && ghost < nextUnitId) removed++;
+                return nextUnitId - removed;
+            }
+
+            internal string MapPrefixedUnitKey(string value)
+            {
+                if (string.IsNullOrEmpty(value)) return value;
+                if (value.StartsWith("conduit:", StringComparison.Ordinal) &&
+                    int.TryParse(value.Substring(8), NumberStyles.None, CultureInfo.InvariantCulture, out int conduitId))
+                    return "conduit:" + MapUnitId(conduitId).ToString(CultureInfo.InvariantCulture);
+                if (value.StartsWith("troop-aura:", StringComparison.Ordinal) &&
+                    int.TryParse(value.Substring(11), NumberStyles.None, CultureInfo.InvariantCulture, out int auraId))
+                    return "troop-aura:" + MapUnitId(auraId).ToString(CultureInfo.InvariantCulture);
+                if (value.StartsWith("unit:", StringComparison.Ordinal))
+                {
+                    int second = value.IndexOf(':', 5);
+                    if (second > 5 && int.TryParse(value.Substring(5, second - 5), NumberStyles.None,
+                            CultureInfo.InvariantCulture, out int bonusUnitId))
+                        return "unit:" + MapUnitId(bonusUnitId).ToString(CultureInfo.InvariantCulture) + value.Substring(second);
+                }
+                return value;
+            }
+        }
 
         public string Key(BattleTurnState state) => SnapshotKey(state);
         // Inspect the same complete immutable graph as the state key, including
@@ -160,6 +204,8 @@ namespace MonsterTrain2Poju.Model
                             field.Name == nameof(BattleSpawnPoints.NextPreviewCopyId) && points.NextPreviewCopyId is int next &&
                             next > 0 && points.Groups.All(group => !group.PreviewCopyId.HasValue || group.PreviewCopyId.Value < next))
                             Append("enabled-preview-copy-allocator");
+                        else if (preview != null && TryFormatPreviewNormalized(value, field, out string normalized))
+                            Append(normalized);
                         else Append(Value(field.Read(value)));
                     }
                 }
@@ -196,6 +242,145 @@ namespace MonsterTrain2Poju.Model
                 // Avoid retaining unusually large builders for the whole search.
                 if (data.Capacity <= 16384) { data.Clear(); builders.Push(data); }
             }
+        }
+
+        private bool TryFormatPreviewNormalized(object value, Field field, out string normalized)
+        {
+            PreviewNormalization norm = preview!;
+            switch (value)
+            {
+                case EnchantmentWorld world:
+                    if (field.Name == nameof(EnchantmentWorld.TestRng))
+                    { normalized = "ignored-preview-test-rng"; return true; }
+                    if (field.Name == nameof(EnchantmentWorld.RetainedUnits))
+                    {
+                        normalized = Value(Array.AsReadOnly(world.RetainedUnits
+                            .Where(actor => !norm.GhostUnitIds.Contains(actor.Unit.Id)).ToArray()));
+                        return true;
+                    }
+                    if (field.Name == nameof(EnchantmentWorld.EnchanterIds))
+                    { normalized = Value(norm.MapUnitIds(world.EnchanterIds)); return true; }
+                    if (field.Name == nameof(EnchantmentWorld.TemporaryPreviewUnitIds))
+                    { normalized = Value(norm.MapUnitIds(world.TemporaryPreviewUnitIds)); return true; }
+                    break;
+                case LifeLinkContext links:
+                    if (field.Name == nameof(LifeLinkContext.SharedPreviewHpChange))
+                    { normalized = "ignored-preview-hp-change"; return true; }
+                    if (field.Name == nameof(LifeLinkContext.TemporaryPreviewIds))
+                    { normalized = Value(norm.MapUnitIds(links.TemporaryPreviewIds)); return true; }
+                    break;
+                case LifeLinkActor lifeActor:
+                    if (field.Name == nameof(LifeLinkActor.Id))
+                    { normalized = Value(norm.MapUnitId(lifeActor.Id)); return true; }
+                    if (field.Name == nameof(LifeLinkActor.LinkedId))
+                    { normalized = Value(norm.MapUnitId(lifeActor.LinkedId)); return true; }
+                    break;
+                case BattleSpawnPoints spawnPoints:
+                    if (field.Name == nameof(BattleSpawnPoints.Units))
+                    {
+                        normalized = Value(Array.AsReadOnly(spawnPoints.Units
+                            .Where(unit => !norm.GhostUnitIds.Contains(unit.UnitId)).ToArray()));
+                        return true;
+                    }
+                    break;
+                case UnitSpawnPointState unitPoint:
+                    if (field.Name == nameof(UnitSpawnPointState.UnitId))
+                    { normalized = Value(norm.MapUnitId(unitPoint.UnitId)); return true; }
+                    break;
+                case SpawnPointGroupState groupState:
+                    if (field.Name == nameof(SpawnPointGroupState.Occupants))
+                    { normalized = Value(norm.MapUnitIds(groupState.Occupants)); return true; }
+                    break;
+                case EnemySpawnState spawnState:
+                    if (field.Name == nameof(EnemySpawnState.NextUnitId))
+                    { normalized = Value(norm.MapNextUnitId(spawnState.NextUnitId)); return true; }
+                    if (field.Name == nameof(EnemySpawnState.PendingDestroyedUnitIds))
+                    { normalized = Value(norm.MapUnitIds(spawnState.PendingDestroyedUnitIds)); return true; }
+                    break;
+                case CombatContext context:
+                    if (field.Name == nameof(CombatContext.NextUnitId))
+                    { normalized = Value(context.NextUnitId.HasValue ? norm.MapNextUnitId(context.NextUnitId.Value) : (int?)null); return true; }
+                    if (field.Name == nameof(CombatContext.LastSpawnedUnitId))
+                    { normalized = Value(norm.MapNullableUnitId(context.LastSpawnedUnitId)); return true; }
+                    if (field.Name == nameof(CombatContext.LastAbilityActivatorUnitId))
+                    { normalized = Value(norm.MapNullableUnitId(context.LastAbilityActivatorUnitId)); return true; }
+                    break;
+                case CombatUnit unit:
+                    if (field.Name == nameof(CombatUnit.Id))
+                    { normalized = Value(norm.MapUnitId(unit.Id)); return true; }
+                    if (field.Name == nameof(CombatUnit.LastAttackerId))
+                    { normalized = Value(norm.MapNullableUnitId(unit.LastAttackerId)); return true; }
+                    if (field.Name == nameof(CombatUnit.LastFeederId))
+                    { normalized = Value(norm.MapNullableUnitId(unit.LastFeederId)); return true; }
+                    break;
+                case RoomCombatState room:
+                    if (field.Name == nameof(RoomCombatState.ActiveCompanionBossIds))
+                    { normalized = Value(norm.MapUnitIds(room.ActiveCompanionBossIds)); return true; }
+                    break;
+                case CardInstanceState card:
+                    if (field.Name == nameof(CardInstanceState.EquippedUnitId))
+                    { normalized = Value(norm.MapNullableUnitId(card.EquippedUnitId)); return true; }
+                    if (field.Name == nameof(CardInstanceState.PlayedRoomUnitIds))
+                    { normalized = Value(norm.MapUnitIds(card.PlayedRoomUnitIds)); return true; }
+                    if (field.Name == nameof(CardInstanceState.RawPlayedRoomUnitIds))
+                    { normalized = Value(norm.MapUnitIds(card.RawPlayedRoomUnitIds)); return true; }
+                    break;
+                case UnitStandbyCondition standby:
+                    if (field.Name == nameof(UnitStandbyCondition.HostUnitId))
+                    { normalized = Value(norm.MapUnitId(standby.HostUnitId)); return true; }
+                    break;
+                case EnemyMovement movement:
+                    if (field.Name == nameof(EnemyMovement.UnitId))
+                    { normalized = Value(norm.MapUnitId(movement.UnitId)); return true; }
+                    break;
+                case UnitBumpRules bump:
+                    if (field.Name == nameof(UnitBumpRules.PairedBossUnitId))
+                    { normalized = Value(norm.MapUnitId(bump.PairedBossUnitId)); return true; }
+                    break;
+                case EnchantmentTarget enchantmentTarget:
+                    if (field.Name == nameof(EnchantmentTarget.UnitId))
+                    { normalized = Value(norm.MapUnitId(enchantmentTarget.UnitId)); return true; }
+                    break;
+                case ConduitUnitState conduitUnit:
+                    if (field.Name == nameof(ConduitUnitState.UnitId))
+                    { normalized = Value(norm.MapUnitId(conduitUnit.UnitId)); return true; }
+                    break;
+                case TroopAuraState troopAura:
+                    if (field.Name == nameof(TroopAuraState.Targets))
+                    { normalized = Value(norm.MapUnitIds(troopAura.Targets)); return true; }
+                    break;
+                case OuterBossProgress outerBoss:
+                    if (field.Name == nameof(OuterBossProgress.UnitId))
+                    { normalized = Value(norm.MapUnitId(outerBoss.UnitId)); return true; }
+                    break;
+                case RelicSoloUnitUpgrade soloUpgrade:
+                    if (field.Name == nameof(RelicSoloUnitUpgrade.TrackedUnitIds))
+                    { normalized = Value(norm.MapUnitIds(soloUpgrade.TrackedUnitIds)); return true; }
+                    break;
+                case CardUpgradeModifier upgrade:
+                    if (field.Name == nameof(CardUpgradeModifier.DataId))
+                    { normalized = Value(norm.MapPrefixedUnitKey(upgrade.DataId)); return true; }
+                    break;
+                case CombatTriggerOrigin triggerOrigin:
+                    if (field.Name == nameof(CombatTriggerOrigin.UpgradeId))
+                    { normalized = Value(norm.MapPrefixedUnitKey(triggerOrigin.UpgradeId)); return true; }
+                    break;
+                case BonusDrawState bonusDraw:
+                    if (field.Name == nameof(BonusDrawState.Counters))
+                    {
+                        normalized = Value(Array.AsReadOnly(bonusDraw.Counters
+                            .Select(counter => new BonusDrawCounter(norm.MapPrefixedUnitKey(counter.Key), counter.Value))
+                            .OrderBy(counter => counter.Key, StringComparer.Ordinal).ToArray()));
+                        return true;
+                    }
+                    break;
+                case BonusDrawListener bonusListener:
+                    if (field.Name == nameof(BonusDrawListener.Key))
+                    { normalized = Value(norm.MapPrefixedUnitKey(bonusListener.Key)); return true; }
+                    break;
+            }
+            normalized = null!;
+            return false;
         }
 
         private sealed class Field

@@ -1,0 +1,531 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+
+namespace MonsterTrain2Poju.Model
+{
+    // Human card hover/drag runs native CombatManager.PreviewCardPlay before a card
+    // is released (or cancelled), which can advance BattleTest RNG, preview copy
+    // allocators, and leave destroyed SpawnedInPreview ghost units that shift
+    // subsequent real unit IDs while leaving gameplay state and Battle RNG identical.
+    // Match the observed prefix under canonical non-ghost unit identities, then
+    // independently replay and verify the entire remaining suffix from the live root.
+    internal static class PreviewContinuationReuse
+    {
+        internal static VerifiedAdviceContinuation? TryMatchAndReplay(BattleAdvice advice,
+            IReadOnlyList<SelectionAdviceReuse.Observation> observations, BattleTurnState actual,
+            string verifiedRootKey, CancellationToken token)
+        {
+            if (advice.Plan.Steps.Count == 0 || !VerifiedAdviceContinuation.CanRetain(advice.Plan)) return null;
+            return TryMatchAndReplay(advice, observations, actual, verifiedRootKey, token, refreshPreview: true) ??
+                (observations.Any(observation => observation.Root == null)
+                    ? TryMatchAndReplay(advice, observations, actual, verifiedRootKey, token, refreshPreview: false) : null);
+        }
+
+        private static VerifiedAdviceContinuation? TryMatchAndReplay(BattleAdvice advice,
+            IReadOnlyList<SelectionAdviceReuse.Observation> observations, BattleTurnState actual,
+            string verifiedRootKey, CancellationToken token, bool refreshPreview)
+        {
+            BattleTurnState projected = advice.Root;
+            int index = 0;
+            BattleTurnState? lastMatched = null;
+            foreach (SelectionAdviceReuse.Observation observation in observations)
+            {
+                token.ThrowIfCancellationRequested();
+                if (observation.Root != null)
+                {
+                    if (ReferenceEquals(observation.Root, lastMatched)) continue;
+                    if (!AdvanceTo(observation.Root)) return null;
+                    lastMatched = observation.Root;
+                }
+                else
+                {
+                    BattleTurnResult selected = BattleTurnModel.SelectRoom(projected, observation.Room, refreshPreview);
+                    if (!selected.Supported) return null;
+                    projected = selected.State!;
+                    lastMatched = null;
+                }
+            }
+            if (!ReferenceEquals(actual, lastMatched) && !AdvanceTo(actual)) return null;
+            return ReplayFromActual(advice.Plan, advice.Continuation, index, projected, actual, verifiedRootKey, token);
+
+            bool AdvanceTo(BattleTurnState checkpoint)
+            {
+                while (index < advice.Plan.Steps.Count)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (projected.Spawn.Turn > checkpoint.Spawn.Turn) return false;
+                    if (FastGameplayCompatible(projected, checkpoint) &&
+                        TryMatchState(projected, checkpoint, out BattleTurnState aligned))
+                    {
+                        projected = aligned;
+                        return true;
+                    }
+                    BattleSearchStep step = advice.Plan.Steps[index++];
+                    if (step.IsEndTurn)
+                    {
+                        if (projected.Spawn.Turn == checkpoint.Spawn.Turn) return false;
+                        BattleTurnResult next = BattleTurnModel.EndTurn(projected, step.RelentlessDecisions);
+                        if (!next.Supported) return false;
+                        projected = next.State!;
+                    }
+                    else
+                    {
+                        if (step.Action == null) return false;
+                        BattleActionResult next = BattleActionModel.PlayCard(projected, step.Action);
+                        if (!next.Supported) return false;
+                        projected = next.State!;
+                    }
+                }
+                return false;
+            }
+        }
+
+        internal static bool MatchesPreviewNormalized(BattleTurnState left, BattleTurnState right,
+            bool ignoreRoomSelection = false)
+        {
+            if (!FastGameplayCompatible(left, right)) return false;
+            if (!TryBuildCanonicalNormalizations(left, right, out var leftNorm, out var rightNorm)) return false;
+            using var leftKeys = new BattleStateKeys(ignorePreviewCopyAllocator: true, ignoreRoomSelection: ignoreRoomSelection, preview: leftNorm);
+            using var rightKeys = new BattleStateKeys(ignorePreviewCopyAllocator: true, ignoreRoomSelection: ignoreRoomSelection, preview: rightNorm);
+            return leftKeys.Key(left) == rightKeys.Key(right);
+        }
+
+        private static bool TryMatchState(BattleTurnState projected, BattleTurnState checkpoint, out BattleTurnState aligned)
+        {
+            aligned = projected;
+            if (MatchesPreviewNormalized(projected, checkpoint)) return true;
+            if (AbilityCacheAdviceReuse.TryWarm(projected, checkpoint, out BattleTurnState warmed) &&
+                MatchesPreviewNormalized(warmed, checkpoint))
+            { aligned = warmed; return true; }
+            if (projected.SelectedRoom >= 0 && checkpoint.SelectedRoom >= 0 && projected.SelectedRoom != checkpoint.SelectedRoom)
+            {
+                foreach (bool refresh in new[] { true, false })
+                {
+                    BattleTurnResult selected = BattleTurnModel.SelectRoom(projected, checkpoint.SelectedRoom, refresh);
+                    if (!selected.Supported) continue;
+                    BattleTurnState candidate = selected.State!;
+                    if (MatchesPreviewNormalized(candidate, checkpoint))
+                    { aligned = candidate; return true; }
+                    if (AbilityCacheAdviceReuse.TryWarm(candidate, checkpoint, out BattleTurnState warmedSelected) &&
+                        MatchesPreviewNormalized(warmedSelected, checkpoint))
+                    { aligned = warmedSelected; return true; }
+                }
+                if (MatchesPreviewNormalized(projected, checkpoint, ignoreRoomSelection: true))
+                { aligned = projected; return true; }
+            }
+            return false;
+        }
+
+        private static bool FastGameplayCompatible(BattleTurnState left, BattleTurnState right)
+        {
+            if (left.Spawn.Turn != right.Spawn.Turn || left.Energy != right.Energy ||
+                left.ForgePoints != right.ForgePoints || left.DragonsHoard != right.DragonsHoard ||
+                left.MoonPhase != right.MoonPhase || left.Spawn.Train.Rooms.Count != right.Spawn.Train.Rooms.Count)
+                return false;
+            CombatContext? leftContext = left.Spawn.Train.Context, rightContext = right.Spawn.Train.Context;
+            if ((leftContext == null) != (rightContext == null)) return false;
+            if (leftContext != null)
+            {
+                if (leftContext.Cards.Hand.Count != rightContext!.Cards.Hand.Count ||
+                    leftContext.Cards.Draw.Count != rightContext.Cards.Draw.Count ||
+                    leftContext.Cards.Discard.Count != rightContext.Cards.Discard.Count ||
+                    leftContext.Gold != rightContext.Gold)
+                    return false;
+            }
+            var leftRooms = left.Spawn.Train.Rooms;
+            var rightRooms = right.Spawn.Train.Rooms;
+            for (int r = 0; r < leftRooms.Count; r++)
+            {
+                var lu = leftRooms[r].Units;
+                var ru = rightRooms[r].Units;
+                if (leftRooms[r].RoomIndex != rightRooms[r].RoomIndex || lu.Count != ru.Count) return false;
+                for (int u = 0; u < lu.Count; u++)
+                {
+                    if (lu[u].Team != ru[u].Team || lu[u].AssetKey != ru[u].AssetKey ||
+                        lu[u].SpawnerCardId != ru[u].SpawnerCardId || lu[u].Health != ru[u].Health)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool TryBuildCanonicalNormalizations(BattleTurnState left, BattleTurnState right,
+            out BattleStateKeys.PreviewNormalization leftNorm, out BattleStateKeys.PreviewNormalization rightNorm)
+        {
+            leftNorm = null!;
+            rightNorm = null!;
+            HashSet<int> leftGhosts = CollectPreviewGhosts(left);
+            HashSet<int> rightGhosts = CollectPreviewGhosts(right);
+            int leftNext = left.Spawn.NextUnitId;
+            int rightNext = right.Spawn.NextUnitId;
+            int leftNonGhostCount = leftNext - 1 - leftGhosts.Count;
+            int rightNonGhostCount = rightNext - 1 - rightGhosts.Count;
+            if (leftNonGhostCount < 0 || leftNonGhostCount != rightNonGhostCount) return false;
+
+            var leftMap = new Dictionary<int, int>(leftNonGhostCount);
+            var rightMap = new Dictionary<int, int>(rightNonGhostCount);
+            int canonical = 0;
+            for (int id = 1; id < leftNext; id++)
+                if (!leftGhosts.Contains(id)) leftMap[id] = ++canonical;
+            canonical = 0;
+            for (int id = 1; id < rightNext; id++)
+                if (!rightGhosts.Contains(id)) rightMap[id] = ++canonical;
+
+            // Every live unit in matching room/slot order must map to the exact same canonical identity.
+            var leftRooms = left.Spawn.Train.Rooms;
+            var rightRooms = right.Spawn.Train.Rooms;
+            for (int r = 0; r < leftRooms.Count; r++)
+            {
+                var lu = leftRooms[r].Units;
+                var ru = rightRooms[r].Units;
+                for (int u = 0; u < lu.Count; u++)
+                {
+                    if (!leftMap.TryGetValue(lu[u].Id, out int lc) || !rightMap.TryGetValue(ru[u].Id, out int rc) || lc != rc)
+                        return false;
+                }
+            }
+            leftNorm = new BattleStateKeys.PreviewNormalization(leftGhosts, leftMap);
+            rightNorm = new BattleStateKeys.PreviewNormalization(rightGhosts, rightMap);
+            return true;
+        }
+
+        internal static HashSet<int> CollectPreviewGhosts(BattleTurnState state)
+        {
+            var ghosts = new HashSet<int>();
+            CombatContext? context = state.Spawn.Train.Context;
+            BattleSpawnPoints? points = context?.SpawnPoints;
+            if (context == null || points == null || points.Units.Count == 0) return ghosts;
+            int nextUnitId = state.Spawn.NextUnitId;
+            foreach (UnitSpawnPointState entry in points.Units)
+            {
+                if (entry.SpawnedInPreview && entry.Current == null && entry.LastKnown == null &&
+                    !entry.OuterBoss && entry.UnitId > 0 && entry.UnitId < nextUnitId)
+                    ghosts.Add(entry.UnitId);
+            }
+            if (ghosts.Count == 0) return ghosts;
+
+            var referenced = new HashSet<int>();
+            void Mark(int id) { if (id > 0) referenced.Add(id); }
+            void MarkNullable(int? id) { if (id.HasValue && id.Value > 0) referenced.Add(id.Value); }
+            void MarkMany(IReadOnlyList<int>? ids) { if (ids != null) foreach (int id in ids) Mark(id); }
+            void MarkUnit(CombatUnit unit)
+            {
+                Mark(unit.Id);
+                MarkNullable(unit.LastAttackerId);
+                MarkNullable(unit.LastFeederId);
+                if (unit.BumpRules != null) Mark(unit.BumpRules.PairedBossUnitId);
+                if (unit.Modifiers?.TroopAura != null) MarkMany(unit.Modifiers.TroopAura.Targets);
+                foreach (CombatTrigger trigger in unit.Triggers)
+                    foreach (CombatEffect effect in trigger.Effects)
+                        if (effect.Enchantment != null)
+                        {
+                            foreach (EnchantmentTarget t in effect.Enchantment.State.PrimaryTargets) Mark(t.UnitId);
+                            foreach (EnchantmentTarget t in effect.Enchantment.State.PreviewTargets) Mark(t.UnitId);
+                        }
+            }
+
+            foreach (RoomCombatState room in state.Spawn.Train.Rooms)
+            {
+                MarkMany(room.ActiveCompanionBossIds);
+                foreach (CombatUnit unit in room.Units) MarkUnit(unit);
+            }
+            foreach (SpawnPointGroupState group in points.Groups) MarkMany(group.Occupants);
+            MarkMany(state.Spawn.PendingDestroyedUnitIds);
+            if (state.Spawn.OuterBoss != null) Mark(state.Spawn.OuterBoss.UnitId);
+            foreach (EnemyMovement move in state.Spawn.Train.Movement) Mark(move.UnitId);
+            MarkNullable(context.LastSpawnedUnitId);
+            MarkNullable(context.LastAbilityActivatorUnitId);
+            if (context.MagicPower != null)
+                foreach (RoomMagicPower power in context.MagicPower)
+                    if (power.Conduit != null)
+                        foreach (ConduitUnitState conduit in power.Conduit.Units) Mark(conduit.UnitId);
+            if (context.ConduitRetained != null)
+                foreach (RetainedConduitState retained in context.ConduitRetained) Mark(retained.Contributor.UnitId);
+            if (context.LifeLinks != null)
+            {
+                MarkMany(context.LifeLinks.TemporaryPreviewIds);
+                foreach (LifeLinkActor actor in context.LifeLinks.Actors) { Mark(actor.Id); Mark(actor.LinkedId); }
+            }
+            void MarkCards(IReadOnlyList<CardInstanceState>? cards)
+            {
+                if (cards == null) return;
+                foreach (CardInstanceState card in cards)
+                {
+                    MarkNullable(card.EquippedUnitId);
+                    MarkMany(card.PlayedRoomUnitIds);
+                    MarkMany(card.RawPlayedRoomUnitIds);
+                }
+            }
+            MarkCards(context.CardInstances);
+            MarkCards(context.CardRegistry);
+            void MarkPiles(IReadOnlyList<CardPileState>? piles)
+            {
+                if (piles == null) return;
+                foreach (CardPileState pile in piles)
+                    if (pile.UnitConditions != null)
+                        foreach (UnitStandbyCondition cond in pile.UnitConditions) Mark(cond.HostUnitId);
+            }
+            MarkPiles(context.OtherPiles);
+            MarkPiles(state.OtherPiles);
+            if (context.Relics != null)
+                foreach (CombatRelicState relic in context.Relics)
+                    if (relic.SoloUnitUpgrades != null)
+                        foreach (RelicSoloUnitUpgrade solo in relic.SoloUnitUpgrades) MarkMany(solo.TrackedUnitIds);
+
+            if (context.Enchantments is EnchantmentWorld world)
+            {
+                MarkMany(world.EnchanterIds);
+                MarkMany(world.TemporaryPreviewUnitIds);
+                foreach (EnchantmentRetainedUnit retained in world.RetainedUnits)
+                {
+                    bool deadPreviewGhost = retained.Preview && retained.RoomIndex == -1 &&
+                        retained.Unit.DeathState?.IsDestroyed == true &&
+                        retained.Unit.DeathState?.HasStatisticsListener != true;
+                    if (!deadPreviewGhost) MarkUnit(retained.Unit);
+                }
+            }
+
+            ghosts.ExceptWith(referenced);
+            return ghosts;
+        }
+
+        private static VerifiedAdviceContinuation? ReplayFromActual(BattlePlanResult original,
+            VerifiedAdviceContinuation? previous, int offset, BattleTurnState expectedStart,
+            BattleTurnState actualRoot, string verifiedRootKey, CancellationToken token)
+        {
+            int count = original.Steps.Count - offset;
+            if (count <= 0) return null;
+            if (TryBuildExpectedToActualMap(expectedStart, actualRoot, out var expectedToActual, out int expectedNextUnitId, out int delta))
+            {
+                VerifiedAdviceContinuation? fast = ReplaySingle(original, previous, offset, actualRoot, verifiedRootKey,
+                    expectedToActual, expectedNextUnitId, delta, token);
+                if (fast != null) return fast;
+            }
+            return ReplayLockstep(original, offset, expectedStart, actualRoot, verifiedRootKey, token);
+        }
+
+        private static bool TryBuildExpectedToActualMap(BattleTurnState expected, BattleTurnState actual,
+            out Dictionary<int, int> expectedToActual, out int expectedNextUnitId, out int delta)
+        {
+            expectedToActual = null!;
+            expectedNextUnitId = expected.Spawn.NextUnitId;
+            delta = actual.Spawn.NextUnitId - expected.Spawn.NextUnitId;
+            if (!TryBuildCanonicalNormalizations(expected, actual, out var leftNorm, out var rightNorm)) return false;
+            var canonicalToActual = new Dictionary<int, int>(rightNorm.UnitIdMap.Count);
+            foreach (var pair in rightNorm.UnitIdMap) canonicalToActual[pair.Value] = pair.Key;
+            expectedToActual = new Dictionary<int, int>(leftNorm.UnitIdMap.Count);
+            foreach (var pair in leftNorm.UnitIdMap)
+            {
+                if (!canonicalToActual.TryGetValue(pair.Value, out int actualId)) return false;
+                expectedToActual[pair.Key] = actualId;
+            }
+            return true;
+        }
+
+        private static VerifiedAdviceContinuation? ReplaySingle(BattlePlanResult original,
+            VerifiedAdviceContinuation? previous, int offset, BattleTurnState actualRoot, string verifiedRootKey,
+            Dictionary<int, int> expectedToActual, int expectedNextUnitId, int delta, CancellationToken token)
+        {
+            int count = original.Steps.Count - offset;
+            var remappedSteps = new BattleSearchStep[count];
+            var roots = new string[count];
+            var fullRoots = new string[count];
+            var unitKeys = new (string? Actor, string? Target)[count];
+            using var fullKeys = new BattleStateKeys();
+            using var continuationKeys = new BattleStateKeys(ignorePreviewCopyAllocator: true);
+
+            BattleTurnState state = actualRoot;
+            RoomOutcome outcome = RoomOutcome.Exchanged;
+            for (int i = 0; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                BattleSearchStep step = original.Steps[offset + i];
+                BattleSearchStep mappedStep = step;
+                if (!step.IsEndTurn)
+                {
+                    PlayCardAction? action = step.Action;
+                    if (action == null) return null;
+                    int mappedTarget = MapProjectedId(action.TargetUnitId);
+                    int mappedActor = MapProjectedId(action.ActivatorUnitId);
+                    if (action.TargetUnitId > 0 && mappedTarget <= 0 || action.ActivatorUnitId > 0 && mappedActor <= 0)
+                        return null;
+                    if (mappedTarget != action.TargetUnitId || mappedActor != action.ActivatorUnitId)
+                    {
+                        var mappedAction = new PlayCardAction(action.CardInstanceId, action.RoomIndex,
+                            action.PlayerPosition, mappedTarget, mappedActor, action.TargetSpawnPointIndex,
+                            action.RecursionSelections, action.MixSelections, action.ActivatorRoomIndex,
+                            action.Operation, action.SummonSelections);
+                        mappedStep = new BattleSearchStep(mappedAction, false, step.RelentlessDecisions);
+                    }
+                    if (previous != null && (mappedTarget > 0 || mappedActor > 0))
+                    {
+                        var expectedKeys = previous.UnitKeys(offset + i);
+                        var actualKeys = VerifiedAdviceContinuation.CaptureUnitKeys(state, mappedStep);
+                        if (expectedKeys.Actor != actualKeys.Actor || expectedKeys.Target != actualKeys.Target)
+                            return null;
+                    }
+                }
+                remappedSteps[i] = mappedStep;
+                roots[i] = continuationKeys.Key(state);
+                fullRoots[i] = i == 0 ? verifiedRootKey : fullKeys.Key(state);
+                unitKeys[i] = VerifiedAdviceContinuation.CaptureUnitKeys(state, mappedStep);
+
+                if (step.IsEndTurn)
+                {
+                    BattleTurnResult aNext = BattleTurnModel.EndTurn(state, mappedStep.RelentlessDecisions);
+                    if (!aNext.Supported) return null;
+                    state = aNext.State!;
+                    outcome = aNext.Outcome;
+                }
+                else
+                {
+                    BattleActionResult aNext = BattleActionModel.PlayCard(state, mappedStep.Action!);
+                    if (!aNext.Supported) return null;
+                    state = aNext.State!;
+                    outcome = aNext.Outcome;
+                }
+            }
+
+            if (outcome != original.Outcome) return null;
+            if (BattlePlanner.Evaluate(state, outcome) != original.Score) return null;
+            if (!TryMatchState(original.State, state, out _)) return null;
+            return BuildContinuation(original, offset, state, outcome, remappedSteps, roots, fullRoots, unitKeys);
+
+            int MapProjectedId(int id)
+            {
+                if (id <= 0) return id;
+                if (id < expectedNextUnitId)
+                    return expectedToActual.TryGetValue(id, out int mapped) ? mapped : 0;
+                return id + delta;
+            }
+        }
+
+        private static VerifiedAdviceContinuation? ReplayLockstep(BattlePlanResult original, int offset,
+            BattleTurnState expectedStart, BattleTurnState actualRoot, string verifiedRootKey, CancellationToken token)
+        {
+            int count = original.Steps.Count - offset;
+            var remappedSteps = new BattleSearchStep[count];
+            var roots = new string[count];
+            var fullRoots = new string[count];
+            var unitKeys = new (string? Actor, string? Target)[count];
+            using var fullKeys = new BattleStateKeys();
+            using var continuationKeys = new BattleStateKeys(ignorePreviewCopyAllocator: true);
+
+            BattleTurnState expected = expectedStart;
+            BattleTurnState state = actualRoot;
+            RoomOutcome outcome = RoomOutcome.Exchanged;
+            for (int i = 0; i < count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                BattleSearchStep step = original.Steps[offset + i];
+                BattleSearchStep mappedStep = step;
+                if (!step.IsEndTurn)
+                {
+                    PlayCardAction? action = step.Action;
+                    if (action == null) return null;
+                    int mappedTarget = action.TargetUnitId;
+                    int mappedActor = action.ActivatorUnitId;
+                    if (mappedTarget > 0 && !TryRemapLiveUnitId(expected, state, mappedTarget, out mappedTarget))
+                        return null;
+                    if (mappedActor > 0 && !TryRemapLiveUnitId(expected, state, mappedActor, out mappedActor))
+                        return null;
+                    if (mappedTarget != action.TargetUnitId || mappedActor != action.ActivatorUnitId)
+                    {
+                        var mappedAction = new PlayCardAction(action.CardInstanceId, action.RoomIndex,
+                            action.PlayerPosition, mappedTarget, mappedActor, action.TargetSpawnPointIndex,
+                            action.RecursionSelections, action.MixSelections, action.ActivatorRoomIndex,
+                            action.Operation, action.SummonSelections);
+                        mappedStep = new BattleSearchStep(mappedAction, false, step.RelentlessDecisions);
+                    }
+                }
+                remappedSteps[i] = mappedStep;
+                roots[i] = continuationKeys.Key(state);
+                fullRoots[i] = i == 0 ? verifiedRootKey : fullKeys.Key(state);
+                unitKeys[i] = VerifiedAdviceContinuation.CaptureUnitKeys(state, mappedStep);
+
+                if (step.IsEndTurn)
+                {
+                    BattleTurnResult eNext = BattleTurnModel.EndTurn(expected, step.RelentlessDecisions);
+                    BattleTurnResult aNext = BattleTurnModel.EndTurn(state, mappedStep.RelentlessDecisions);
+                    if (!eNext.Supported || !aNext.Supported) return null;
+                    expected = eNext.State!;
+                    state = aNext.State!;
+                    outcome = aNext.Outcome;
+                }
+                else
+                {
+                    BattleActionResult eNext = BattleActionModel.PlayCard(expected, step.Action!);
+                    BattleActionResult aNext = BattleActionModel.PlayCard(state, mappedStep.Action!);
+                    if (!eNext.Supported || !aNext.Supported) return null;
+                    expected = eNext.State!;
+                    state = aNext.State!;
+                    outcome = aNext.Outcome;
+                }
+            }
+
+            if (outcome != original.Outcome) return null;
+            if (BattlePlanner.Evaluate(state, outcome) != original.Score) return null;
+            if (!TryMatchState(expected, state, out _) || !TryMatchState(original.State, state, out _))
+                return null;
+            return BuildContinuation(original, offset, state, outcome, remappedSteps, roots, fullRoots, unitKeys);
+        }
+
+        private static VerifiedAdviceContinuation BuildContinuation(BattlePlanResult original, int offset,
+            BattleTurnState state, RoomOutcome outcome, BattleSearchStep[] remappedSteps, string[] roots,
+            string[] fullRoots, (string? Actor, string? Target)[] unitKeys)
+        {
+            int consumedTurns = original.Steps.Take(offset).Count(step => step.IsEndTurn);
+            var replayedPlan = new BattlePlanResult(state, outcome, remappedSteps, original.Score,
+                remappedSteps.Count(step => step.IsEndTurn), 0, 0, 0, TimeSpan.Zero,
+                original.TimedOut, false, original.ReachedNodeLimit, original.ReachedActionLimit,
+                original.CompletedHorizon,
+                outcome == RoomOutcome.BattleWon ? Array.Empty<UnsupportedActionAttempt>() : original.UnsupportedAttempts,
+                null, Math.Max(0, original.RequestedTurns - consumedTurns),
+                original.UsedShorterHorizon, original.SearchedToBattleEnd, original.ReachedStepLimit,
+                original.MaxSteps, original.WorkerThreadIds, stoppedEarly: original.StoppedEarly,
+                pyreHealthUpperBound: original.PyreHealthUpperBound);
+            return new VerifiedAdviceContinuation(replayedPlan, roots, fullRoots, unitKeys);
+        }
+
+        private static bool TryRemapLiveUnitId(BattleTurnState expected, BattleTurnState actual, int expectedId, out int actualId)
+        {
+            actualId = 0;
+            foreach (RoomCombatState eRoom in expected.Spawn.Train.Rooms)
+            {
+                int teamSlot = -1;
+                CombatUnit? found = null;
+                foreach (CombatUnit unit in eRoom.Units)
+                {
+                    if (unit.Id == expectedId) { found = unit; break; }
+                }
+                if (found == null) continue;
+                int slot = 0;
+                foreach (CombatUnit unit in eRoom.Units)
+                {
+                    if (unit.Team != found.Team) continue;
+                    if (unit.Id == expectedId) { teamSlot = slot; break; }
+                    slot++;
+                }
+                if (teamSlot < 0) return false;
+                RoomCombatState? aRoom = actual.Spawn.Train.Rooms.FirstOrDefault(r => r.RoomIndex == eRoom.RoomIndex);
+                if (aRoom == null) return false;
+                slot = 0;
+                foreach (CombatUnit unit in aRoom.Units)
+                {
+                    if (unit.Team != found.Team) continue;
+                    if (slot == teamSlot)
+                    {
+                        if (unit.AssetKey != found.AssetKey || unit.SpawnerCardId != found.SpawnerCardId) return false;
+                        actualId = unit.Id;
+                        return true;
+                    }
+                    slot++;
+                }
+                return false;
+            }
+            return false;
+        }
+    }
+}

@@ -122,16 +122,20 @@ namespace MonsterTrain2Poju.Model
                 {
                     token.ThrowIfCancellationRequested();
                     if (projected.Spawn.Turn > checkpoint.Spawn.Turn) return false;
-                    if (keys.Key(projected) == actualKey) return true;
-                    // Automatic turn focus can settle while capture preparation
-                    // is pending, before a view callback can be recorded. Match
-                    // its full gameplay state and modeled selection effects;
-                    // the complete remaining line is replayed from the native
-                    // checkpoint before it can be published.
-                    if ((projected.SelectedRoom != checkpoint.SelectedRoom ||
-                        projected.Spawn.Train.Context?.AbilityCardCache?.Count != checkpoint.Spawn.Train.Context?.AbilityCardCache?.Count) &&
-                        SameBattle(projected, checkpoint))
-                        return true;
+                    if (projected.Spawn.Turn == checkpoint.Spawn.Turn && projected.Energy == checkpoint.Energy &&
+                        projected.Spawn.Train.Context?.Cards.Hand.Count == checkpoint.Spawn.Train.Context?.Cards.Hand.Count)
+                    {
+                        if (keys.Key(projected) == actualKey) return true;
+                        // Automatic turn focus can settle while capture preparation
+                        // is pending, before a view callback can be recorded. Match
+                        // its full gameplay state and modeled selection effects;
+                        // the complete remaining line is replayed from the native
+                        // checkpoint before it can be published.
+                        if ((projected.SelectedRoom != checkpoint.SelectedRoom ||
+                            projected.Spawn.Train.Context?.AbilityCardCache?.Count != checkpoint.Spawn.Train.Context?.AbilityCardCache?.Count) &&
+                            SameBattle(projected, checkpoint))
+                            return true;
+                    }
                     BattleSearchStep step = advice.Plan.Steps[index++];
                     if (step.IsEndTurn)
                     {

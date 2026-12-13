@@ -2440,3 +2440,37 @@ Arkion 契约 3 与 10、Athane 召唤、Devote Treasure、OriginalOpeningForsak
 `Check-BattlePlanner`、`Check-BattleAdvisor`、`--parallel-opening-portfolio/horizon/merge-only`
 及全部预算检查均通过；4 个工程 Release 编译 0 错误。因用户真实游戏正在运行，隔离原生
 验收与 Steam 离线安装留待关闭游戏后执行。
+
+## 悬停预览单位偏移续行复用修复 · 0.2.447 · 2026-12-13
+
+定位并修复玩家实机拖拽怪物牌落牌后立即触发整场重搜的缺陷：原生 `PreviewCardPlay` 在悬停预览期
+生成的临时单位会留存为已销毁 `SpawnedInPreview` 幽灵（如 `g3` 占 `id=2` 使真实单位移至 `id=3`、
+`NextUnitId 3->4` 并推进预览专用 `TestRng`），导致精确续行匹配失配。新增
+`PreviewContinuationReuse` 与 `BattleStateKeys.PreviewNormalization`（公开键行为 100% 不变），
+在严格保留全部游戏状态/卡牌/能量/统计/`BattleRng`/`RngStreams` 全图校验的前提下，对非幽灵单位建立
+单调规范 ID 映射，并从真实实机根独立重放剩余步骤（自动重映射后续 `TargetUnitId`/`ActivatorUnitId`
+如 `6->7`）以生成全新 `VerifiedAdviceContinuation`。详见
+[hover-preview-continuation-reuse.md](hover-preview-continuation-reuse.md)。
+
+实机快照验证：`g1 -> g3` 以 `searches=1`、`ReusedWinningContinuation=True` 零重搜复用剩余 47 步
+并正确重映射雷克特技能 `actor 6->7`；`g1 -> g5` 站位错误与 `Energy+1` / `RngStream^1` 均严格拒绝；
+`g1 -> g3 -> g5` 连续双悬停与未轮询连打均以 `searches=1` 复用并通过 `BattleAdviceSession.Verify`。
+离线回归 `Check-BattleAdvisor`（含新增 `PREVIEW-CONTINUATION PASS steps=50`）、
+`Check-OrdinaryAdvice`、`Check-FloorBrowseAdvice`、`Check-BattlePlanner`、
+`--ability-cache-continuation-only` 及预算/键检查均通过；`Advisor` / `Probe` / `ModelChecks`
+Release 编译 0 错误 0 警告。
+
+聚焦原生验收（worker3，同时覆盖 0.2.446 + 0.2.447）：profile
+`.probe-runs/full-battle-units-spells-and-junk-20261213-100917-dfef8b58`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+四项失败计数 0、`elapsedSeconds=86.55`、Trace SHA256
+`df484f72c9f2bb198b6d5fb2254ac9456788c1f48766c3699a8ae96d60d41ace`；
+`PLAYER-ADVISOR-PASS version=0.2.447.0 publications=30`、`PLAYER-GUIDANCE-PASS`、
+`PLAYER-PRESENTATION-PASS`、`PLAYER-ADVICE-HISTORY-PASS`、
+`NATIVE-BRANCH-CARD-MASK-CAPTURE PASS (902 contexts)` 全部通过。
+
+安装：2026-12-13 10:11:04（确认游戏未运行）备份旧版 `0.2.445` 并离线安装 `0.2.447.0`，三个安装 DLL
+与验收构建逐字节一致（Advisor `77ea7090...f5`、Model `2c4ab2a0...01`、FixtureArchive `c4e6b073...9f`），
+配置文件哈希未变（`91e83da6...4e`），备份/回执
+`BepInEx/PojuBackups/HoverPreviewContinuationReuse-20261213-101103/installation.json`。
+未跑 Mac 构建与全量千归档回归。

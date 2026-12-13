@@ -336,6 +336,8 @@ namespace MonsterTrain2Poju.Model
                         matched = SelectionAdviceReuse.MatchAfterObservations(candidate, observations, root, token);
                     bool reusedSelection = matched == null && candidate != null && !exhaustedTurn && SelectionAdviceReuse.TryRebase(candidate, root,
                         retainPlans, token, out plan, out proof, verifiedRootKey: key);
+                    if (matched == null && !reusedSelection && candidate != null && !exhaustedTurn && retainPlans)
+                        matched = PreviewContinuationReuse.TryMatchAndReplay(candidate, observations, root, key, token);
                     verification.Stop();
                     TimeSpan reuseCheckElapsed = verification.Elapsed;
                     if (reusedSelection)
