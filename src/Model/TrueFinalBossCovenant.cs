@@ -26,6 +26,10 @@ namespace MonsterTrain2Poju.Model
                 owner.DataId == "92c18b99-e4c0-4953-ba2c-4815f570a66e" && owner.EffectTypes.Count == 0 ||
                 OrdinaryWaveExtensionOwner(owner));
 
+        internal static bool CalibratedRankTenCaelShieldTrialOwners(CombatRelicState[] owners) =>
+            owners.Length == 10 && CalibratedCaelShieldTrialOwners(owners.Take(2).ToArray()) &&
+            CalibratedOuterBossOwners(owners, OuterBossDefinitions.CaelShieldTrial);
+
         internal static bool CalibratedCaelShieldTrialOwners(CombatRelicState[] owners) =>
             owners is [{ AssetKey: "Covenant01_StrongerEnemiesMoreCards" } first, { AssetKey: "Covenant02_BattlesNewEnemies" }] &&
             CalibratedOrdinaryWaveOwners(owners) &&

@@ -28,13 +28,16 @@ namespace MonsterTrain2Poju.Probe
                 save.GetCovenants().Select(owner => owner.GetRelicDataID())) &&
             (Calibrated(save) || OrdinaryWavesCalibrated(save));
 
-        internal static bool RankTwoCaelShieldTrialCalibrated(SaveManager save)
+        internal static bool CaelShieldTrialCalibrated(SaveManager save)
         {
             var owners = save.GetCovenants();
-            return save.GetAscensionLevel() == 2 &&
+            int rank = save.GetAscensionLevel();
+            return rank is 2 or 10 && owners.Count == rank &&
                 save.GetCovenantsForSpawnPattern().Select(owner => owner.GetRelicDataID()).SequenceEqual(
                     owners.Select(owner => owner.GetRelicDataID())) &&
-                TrueFinalBossCovenantModel.CalibratedCaelShieldTrialOwners(owners.Select(CaptureOwner).ToArray());
+                (rank == 2
+                    ? TrueFinalBossCovenantModel.CalibratedCaelShieldTrialOwners(owners.Select(CaptureOwner).ToArray())
+                    : TrueFinalBossCovenantModel.CalibratedRankTenCaelShieldTrialOwners(owners.Select(CaptureOwner).ToArray()));
         }
 
         private static bool OrdinaryWavesCalibrated(SaveManager save)

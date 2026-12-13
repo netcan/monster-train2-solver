@@ -7,6 +7,19 @@ internal static class CaelChecks
     private static string Boss(string variant) => variant is "AtkHP" or "DamageShield" or "Lifesteal"
         ? "Boss_Level6_Cael_" + variant : throw new InvalidOperationException("Unknown original Cael variant.");
 
+    internal static void RankTenShield(FixtureValue fixture)
+    {
+        var root = fixture.GetProperty("Root").Deserialize<BattleTurnState>()!;
+        var owners = root.Spawn.Train.Context!.Relics!.Where(owner => owner.IsCovenant == true).ToArray();
+        Require(fixture.GetProperty("Scenario").GetString() == "Level6BattleEaterDamageShield" &&
+            TrueFinalBossCovenantModel.CalibratedRankTenCaelShieldTrialOwners(owners) &&
+            !TrueFinalBossCovenantModel.CalibratedRankTenCaelShieldTrialOwners(owners[..9]) &&
+            !TrueFinalBossCovenantModel.CalibratedRankTenCaelShieldTrialOwners(owners[..9].Append(owners[8]).ToArray()) &&
+            !TrueFinalBossCovenantModel.CalibratedRankTenCaelShieldTrialOwners(owners[..2].Concat(owners.Skip(2).Reverse()).ToArray()),
+            "Expected complete, ordered rank-ten shield trial covenants.");
+        Console.WriteLine("CAEL-SHIELD-RANK-TEN PASS");
+    }
+
     internal static void Input(FixtureValue fixture, string variant)
     {
         string boss = Boss(variant), scenario = "Level6BattleEater" + variant;

@@ -4597,6 +4597,12 @@ if (args.Length == 4 && args[0] == "--player-cael-pair-only")
     return;
 }
 
+if (args.Length == 2 && args[0] == "--cael-shield-rank-ten-only")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    CaelChecks.RankTenShield(fixture.RootElement);
+    return;
+}
 if (args.Length == 3 && args[0] is "--cael-birth-only" or "--cael-baseline-only")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

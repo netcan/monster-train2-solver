@@ -38,7 +38,7 @@ namespace MonsterTrain2Poju.Probe
                     typeof(CardState).Module.ModuleVersionId == new Guid("bf93f060-beda-46b1-b808-95ebf1e9a99d") &&
                     (MatchesFleshweaverTrial(data, replacement, effect.SourceRelicData, scenario) ||
                      (save.GetAscensionLevel() == 0 || scenario == "Level6BattleEaterDamageShield" &&
-                        CovenantBirthStatProbe.RankTwoCaelShieldTrialCalibrated(save)) &&
+                        CovenantBirthStatProbe.CaelShieldTrialCalibrated(save)) &&
                      MatchesCaelTrial(data, replacement, effect.SourceRelicData, scenario));
                 supported &= seraphTrial || calibratedTrial;
                 data = replacement;
