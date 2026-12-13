@@ -23,6 +23,7 @@ namespace MonsterTrain2Poju.Probe
         internal static BattleAdvisorOverlay? Active { get; private set; }
         private readonly ManualLogSource log;
         private readonly BattleAdviceSession session;
+        private readonly PersistentDotNetPlanner? dotNetPlanner;
         private readonly int horizon;
         private int timeLimitMs;
         private readonly Func<int>? readTimeLimitMs;
@@ -129,7 +130,8 @@ namespace MonsterTrain2Poju.Probe
             Error = session.Error, UnavailableRoot = session.Status == BattleAdviceStatus.Unavailable ? lastCapture : null, Horizon = horizon,
             PreferredDeploymentRoom = int.Parse(Environment.GetEnvironmentVariable("MT2_PROBE_PLANNER_DEPLOYMENT_ROOM") ?? "2"),
             TacticalSeed = Environment.GetEnvironmentVariable("MT2_PROBE_PLANNER_TACTICAL_SEED") == "1",
-            PlannerBackend = string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MT2_PROBE_DOTNET_PLANNER")) ? "in-process" : "dotnet",
+            PlannerBackend = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MT2_PROBE_DOTNET_PLANNER")) ? "dotnet" :
+                dotNetPlanner?.IsAvailable == true ? "dotnet8-daemon" : "in-process",
             TimeLimitMs = timeLimitMs, MaxNodes = SearchMaxNodes(timeLimitMs, searchWorkers),
             WholeBattle = wholeBattle, MaxSteps = maxSteps, SearchWorkers = searchWorkers,
             StopAtBestPyreHealth = stopAtBestPyreHealth,
@@ -161,25 +163,56 @@ namespace MonsterTrain2Poju.Probe
             string? externalTool = playerSession ? null : Environment.GetEnvironmentVariable("MT2_PROBE_DOTNET_PLANNER");
             if (string.IsNullOrEmpty(externalTool))
             {
-                if (playerSession && wholeBattle)
-                    session = new BattleAdviceSession((root, token, onWin) =>
+                if (playerSession)
+                {
+                    dotNetPlanner = PersistentDotNetPlanner.TryCreate(
+                        message => log.LogInfo(message),
+                        message => log.LogWarning(message),
+                        defaultBepInExRoot: BepInEx.Paths.BepInExRootPath);
+                    dotNetPlanner?.WarmUpAsync();
+                    int inProcessWorkers = EffectiveInProcessWorkers(searchWorkers);
+                    if (dotNetPlanner == null && IsMonoRuntime && searchWorkers > inProcessWorkers)
+                        log.LogInfo("POJU-MONO-CAP inProcessWorkers=" + inProcessWorkers + " configured=" + searchWorkers +
+                            " (install PojuPlannerWorker under BepInEx/PojuAdvisor/worker for full multi-core .NET 8 search)");
+                    session = new BattleAdviceSession((root, rootKey, token, onVerifiedWin) =>
                     {
                         int budgetMs = Volatile.Read(ref timeLimitMs);
-                        return ParallelBattlePlanner.Plan(root,
-                            new BattlePlannerOptions(SearchMaxNodes(budgetMs, searchWorkers), horizon, 8, timeLimit: TimeSpan.FromMilliseconds(budgetMs),
-                            preferredDeploymentRoom: floor, useTacticalSeed: tactical, allowShorterHorizon: true,
-                            searchToBattleEnd: true, maxSteps: maxSteps, stopAtBestPyreHealth: stopAtBestPyreHealth),
-                            searchWorkers, token, budgetMs >= 5000 ? onWin : null);
+                        bool streamProgressive = wholeBattle && budgetMs >= 5000;
+                        if (dotNetPlanner?.IsAvailable == true)
+                        {
+                            var daemonOptions = new BattlePlannerOptions(SearchMaxNodes(budgetMs, searchWorkers), horizon, 8,
+                                timeLimit: TimeSpan.FromMilliseconds(budgetMs), preferredDeploymentRoom: floor,
+                                useTacticalSeed: tactical, allowShorterHorizon: true, searchToBattleEnd: wholeBattle,
+                                maxSteps: maxSteps, stopAtBestPyreHealth: stopAtBestPyreHealth);
+                            if (dotNetPlanner.TrySearch(root, rootKey, daemonOptions, searchWorkers, streamProgressive, true,
+                                token, onVerifiedWin, out VerifiedSearchOutput? daemonResult) && daemonResult != null)
+                                return daemonResult;
+                        }
+                        int localWorkers = EffectiveInProcessWorkers(searchWorkers);
+                        var localOptions = new BattlePlannerOptions(SearchMaxNodes(budgetMs, localWorkers), horizon, 8,
+                            timeLimit: TimeSpan.FromMilliseconds(budgetMs), preferredDeploymentRoom: floor,
+                            useTacticalSeed: tactical, allowShorterHorizon: true, searchToBattleEnd: wholeBattle,
+                            maxSteps: maxSteps, stopAtBestPyreHealth: stopAtBestPyreHealth);
+                        if (streamProgressive && onVerifiedWin != null)
+                        {
+                            BattlePlanResult localPlan = RunInProcessWithProgressive(root, rootKey, localOptions, localWorkers, token, onVerifiedWin);
+                            return new VerifiedSearchOutput(localPlan, null, TimeSpan.Zero, alreadyVerified: false);
+                        }
+                        BattlePlanResult fallbackPlan = ParallelBattlePlanner.Plan(root, localOptions, localWorkers, token);
+                        return new VerifiedSearchOutput(fallbackPlan, null, TimeSpan.Zero, alreadyVerified: false);
                     }, endlessActionFloor: floor);
+                }
                 else
+                {
                     session = new BattleAdviceSession((root, token) =>
                     {
                         int budgetMs = Volatile.Read(ref timeLimitMs);
                         return ParallelBattlePlanner.Plan(root,
                             new BattlePlannerOptions(SearchMaxNodes(budgetMs, searchWorkers), horizon, 8, timeLimit: TimeSpan.FromMilliseconds(budgetMs),
-                            preferredDeploymentRoom: floor, useTacticalSeed: tactical, allowShorterHorizon: playerSession || wholeBattle,
+                            preferredDeploymentRoom: floor, useTacticalSeed: tactical, allowShorterHorizon: wholeBattle,
                             searchToBattleEnd: wholeBattle, maxSteps: maxSteps, stopAtBestPyreHealth: stopAtBestPyreHealth), searchWorkers, token);
-                    }, endlessActionFloor: playerSession ? floor : null);
+                    }, endlessActionFloor: null);
+                }
             }
             else
             {
@@ -290,6 +323,68 @@ namespace MonsterTrain2Poju.Probe
         {
             if (canvas != null && Input.GetKeyDown(toggleKey)) SetPanelVisible(!panelVisible);
             if (debugSnapshots && Input.GetKeyDown(debugSnapshotKey)) WriteDebugSnapshot("manual");
+        }
+
+        internal static bool IsMonoRuntime => Type.GetType("Mono.Runtime") != null;
+
+        internal static int EffectiveInProcessWorkers(int configuredWorkers) =>
+            IsMonoRuntime ? Math.Max(1, Math.Min(2, configuredWorkers)) : Math.Max(1, Math.Min(8, configuredWorkers));
+
+        private static BattlePlanResult RunInProcessWithProgressive(BattleTurnState root, string rootKey,
+            BattlePlannerOptions options, int workers, CancellationToken token, Action<VerifiedSearchOutput> onVerifiedWin)
+        {
+            var progressiveCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            CancellationToken pToken = progressiveCts.Token;
+            object pLock = new object();
+            BattlePlanResult? pendingWin = null;
+            Task? verifierTask = null;
+            void QueueWin(BattlePlanResult candidateWin)
+            {
+                if (pToken.IsCancellationRequested) return;
+                lock (pLock)
+                {
+                    if (pToken.IsCancellationRequested) return;
+                    if (pendingWin != null && candidateWin.Score > pendingWin.Score) return;
+                    pendingWin = candidateWin;
+                    if (verifierTask != null && !verifierTask.IsCompleted) return;
+                    verifierTask = Task.Run(() =>
+                    {
+                        while (true)
+                        {
+                            BattlePlanResult? next;
+                            lock (pLock)
+                            {
+                                next = pendingWin;
+                                pendingWin = null;
+                                if (next == null || pToken.IsCancellationRequested) return;
+                            }
+                            try
+                            {
+                                var pv = Stopwatch.StartNew();
+                                VerifiedAdviceContinuation? pProof = BattleAdviceSession.VerifyAndRetain(root, next, true, pToken, verifiedRootKey: rootKey);
+                                pv.Stop();
+                                if (pToken.IsCancellationRequested || pProof == null) continue;
+                                onVerifiedWin(new VerifiedSearchOutput(next, pProof, pv.Elapsed, alreadyVerified: true));
+                            }
+                            catch { }
+                        }
+                    });
+                }
+            }
+            try { return ParallelBattlePlanner.Plan(root, options, workers, token, QueueWin); }
+            finally
+            {
+                Task? activeVerifier;
+                lock (pLock)
+                {
+                    pendingWin = null;
+                    progressiveCts.Cancel();
+                    activeVerifier = verifierTask;
+                }
+                if (activeVerifier != null && !activeVerifier.IsCompleted)
+                    _ = activeVerifier.ContinueWith(_ => progressiveCts.Dispose(), TaskScheduler.Default);
+                else progressiveCts.Dispose();
+            }
         }
 
         internal static int SearchMaxNodes(int budgetMs) => SearchMaxNodes(budgetMs, 2);
@@ -642,6 +737,7 @@ namespace MonsterTrain2Poju.Probe
                     " cachedEndTurns=" + displayed.Plan.SearchMetrics.CachedEndTurns +
                     " cachedPolicies=" + displayed.Plan.SearchMetrics.CachedPolicies +
                     " duplicates=" + displayed.Plan.DuplicateStates + " beamPruned=" + displayed.Plan.BeamPruned +
+                    " backend=" + (dotNetPlanner?.IsAvailable == true ? "dotnet8" : "in-process") +
                     " source=" + (displayed.ReusedSelection ? "floor-browse" : displayed.ReusedWinningContinuation ? "verified-continuation" :
                         displayed.ReusedContinuation ? "verified-plan" : "search"));
                 if (!playerSession && !screenshotTaken && Environment.GetEnvironmentVariable("MT2_ADVISOR_SCREENSHOT") == "1")
@@ -1207,6 +1303,7 @@ namespace MonsterTrain2Poju.Probe
         {
             if (preparation != null) _ = preparation.ContinueWith(task => { _ = task.Exception; }, TaskScheduler.Default);
             session.Dispose();
+            dotNetPlanner?.Dispose();
             journal?.Dispose();
             if (canvas != null) UnityEngine.Object.Destroy(canvas);
             if (uiFont != null) UnityEngine.Object.Destroy(uiFont);

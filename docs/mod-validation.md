@@ -2474,3 +2474,36 @@ Release 编译 0 错误 0 警告。
 配置文件哈希未变（`91e83da6...4e`），备份/回执
 `BepInEx/PojuBackups/HoverPreviewContinuationReuse-20261213-101103/installation.json`。
 未跑 Mac 构建与全量千归档回归。
+
+## 常驻 .NET 8 外部多核搜索进程与 Mono 降级保护 · 0.2.448 · 2026-12-13
+
+实机 6 线程日志证实 Unity 2022.3 Mono 的 Boehm GC 全局堆锁导致 6 线程在 10 秒内总模拟仅
+`2,526` 次（与 2 线程 `2,428` 次几乎持平）。新增常驻 `.NET 8` 后台搜索守护进程
+`PojuPlannerWorker`（`src/PlannerWorker/`、`src/Probe/PlannerWorkerProtocol.cs`、
+`src/Probe/PersistentDotNetPlanner.cs`），通过 4 字节长度前缀二进制管道 + `PreserveReferencesHandling.Objects`
+通信，内置 `--parent-pid` 监控与零杀进程热取消；并在 `BattleStateKeys` 新增跨运行时 `targetCoreLib`
+对齐（公开键与冻结摘要 100% 不变），使 `.NET 8` 生成的 `RootKey`/`FinalStateKey` 与全部续行键
+同 Unity Mono 逐字节一致；无 `.NET 8` 守护进程时无缝降级回内置 Mono 搜索并自动限制为 2 线程避免
+Boehm GC 争抢。详见 [dotnet8-persistent-worker.md](dotnet8-persistent-worker.md)。
+
+实机肉团契约 10（`g1`）6 核对比：10 秒模拟次数从 Mono `2,526`（未出胜）升至 `.NET 8` 守护进程
+**`15,759`**（6.24× 吞吐），`2.79s` 流式上屏已验证 `41 → 40` 胜局，`verifyMs` 从 `2,120ms` 降至
+`471.6ms`（3 秒预算亦可稳定搜出 `41 → 40`）。离线回归 `Check-BattleAdvisor`（含
+`PREVIEW-CONTINUATION PASS` 与 `DOTNET-WORKER PASS`）及 `STATE-KEY PASS` 全部通过；4 个工程
+Release 编译 0 错误 0 警告。
+
+聚焦原生验收（worker3 实测 Unity Mono ↔ `.NET 8.0.29` 零降级通信）：profile
+`.probe-runs/full-battle-units-spells-and-junk-20261213-112048-c0807eee`，
+`ExitCode=0`、`NativePassed=true`、`NativeWon=true`、`OriginalFilesUnchanged=true`、
+四项失败计数全 0、`elapsedSeconds=82.86`、Trace SHA-256
+`1922b98d6c3f3c8a7e3063c3df7edcdda3e96663197c110d29596fc5e3ee2c72`；
+`PLAYER-ADVISOR-PASS version=0.2.448.0 publications=30`，日志实证零降级、2 线程预热搜索从
+`1,885.3ms` 降至 `407.0ms`（4.63×）、验证从 `307.9ms` 降至 `66.8ms`（4.61×），全部 27 步后续
+走 `verified-continuation`，退出后零孤儿进程。
+
+安装：2026-12-13 11:23:13（游戏未运行）备份 `0.2.447` 并安装 `0.2.448.0` 插件三 DLL 至
+`BepInEx/plugins/PojuAdvisor/`、6 个 `.NET 8` 守护进程文件至 `BepInEx/PojuAdvisor/worker/`
+（逐字节 SHA-256 校验一致，Advisor `024b2844...41`、Model `9d1e3c51...82`、PojuPlannerWorker.exe
+`d35282a6...18`），配置文件哈希未变（`f5269714...2f`，保持 `SearchWorkers = 6`），回执
+`BepInEx/PojuBackups/DotNet8PersistentWorker-20261213-112312/installation.json`。
+未跑 Mac 构建与全量千归档回归。

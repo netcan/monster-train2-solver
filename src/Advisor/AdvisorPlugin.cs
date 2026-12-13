@@ -37,7 +37,7 @@ namespace MonsterTrain2Poju.Advisor
                     StopAtBestPyreHealth = Config.Bind("Search", "StopAtBestPyreHealth", true,
                         "找到薪火血量达到可证明上界的完整胜局后提前停止后台搜索线程；存在未界定的薪火增长时继续搜索。更改后重启游戏。").Value,
                     SearchWorkers = Config.Bind("Search", "SearchWorkers", Math.Max(2, Math.Min(6, Environment.ProcessorCount / 2)),
-                        new ConfigDescription("后台搜索线程上限；共用节点与时间预算，支持 1~8 线程并自动给游戏留出逻辑核心。更改后重启游戏。", new AcceptableValueRange<int>(1, 8))).Value,
+                        new ConfigDescription("后台搜索线程上限；支持 1~8 线程，安装 .NET 8 外部搜索进程后满核运行，纯 Mono 内置模式自动限制为 2 线程以避免 GC 争抢。更改后重启游戏。", new AcceptableValueRange<int>(1, 8))).Value,
                     TimeLimitMs = searchTimeLimit.Value,
                     ReadTimeLimitMs = () => searchTimeLimit.Value,
                     SaveTimeLimitMs = value => searchTimeLimit.Value = value,

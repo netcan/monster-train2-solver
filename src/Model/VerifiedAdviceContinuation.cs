@@ -18,6 +18,9 @@ namespace MonsterTrain2Poju.Model
 
         internal bool IsWinning => original.Outcome == RoomOutcome.BattleWon;
         internal int ReusedVerifiedSteps { get; }
+        internal string[] ExportRoots() => roots.Skip(offset).ToArray();
+        internal string[] ExportFullRoots() => fullRoots.Skip(offset).ToArray();
+        internal (string? Actor, string? Target)[] ExportUnitKeys() => unitKeys.Skip(offset).ToArray();
         internal bool SamePosition(VerifiedAdviceContinuation other) =>
             ReferenceEquals(original, other.original) && offset == other.offset;
         internal bool MatchesFullRoot(string key) => fullRoots[offset] == key;

@@ -36,6 +36,9 @@ namespace MonsterTrain2Poju.Model
         private readonly bool ignorePreviewCopyAllocator;
         private readonly bool ignoreRoomSelection;
         private readonly PreviewNormalization? preview;
+        private readonly string? targetCoreLib;
+        private static readonly string LocalCoreLib = typeof(int).Assembly.FullName ?? "";
+        private static readonly ConcurrentDictionary<(Type, string), string> mappedTypeNames = new ConcurrentDictionary<(Type, string), string>();
 
         public BattleStateKeys() { }
         // UI previews can allocate additional copies between settled captures.
@@ -44,8 +47,20 @@ namespace MonsterTrain2Poju.Model
         public BattleStateKeys(bool ignorePreviewCopyAllocator) : this(ignorePreviewCopyAllocator, false) { }
 
         internal BattleStateKeys(bool ignorePreviewCopyAllocator, bool ignoreRoomSelection,
-            PreviewNormalization? preview = null)
-        { this.ignorePreviewCopyAllocator = ignorePreviewCopyAllocator; this.ignoreRoomSelection = ignoreRoomSelection; this.preview = preview; }
+            PreviewNormalization? preview = null, string? targetCoreLib = null)
+        {
+            this.ignorePreviewCopyAllocator = ignorePreviewCopyAllocator;
+            this.ignoreRoomSelection = ignoreRoomSelection;
+            this.preview = preview;
+            this.targetCoreLib = !string.IsNullOrEmpty(targetCoreLib) && targetCoreLib != LocalCoreLib ? targetCoreLib : null;
+        }
+
+        private string TypeKeyName(Type type)
+        {
+            if (targetCoreLib == null) return type.FullName ?? type.Name;
+            return mappedTypeNames.GetOrAdd((type, targetCoreLib), static key =>
+                (key.Item1.FullName ?? key.Item1.Name).Replace(LocalCoreLib, key.Item2, StringComparison.Ordinal));
+        }
 
         internal sealed class PreviewNormalization
         {
@@ -168,7 +183,7 @@ namespace MonsterTrain2Poju.Model
             StringBuilder data = builders.Count == 0 ? new StringBuilder() : builders.Pop();
             try
             {
-                data.Append(type.FullName).Append('|');
+                data.Append(TypeKeyName(type)).Append('|');
                 void Append(string field)
                 {
                     int len = field.Length;

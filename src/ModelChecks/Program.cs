@@ -8344,6 +8344,12 @@ if (args.Length == 2 && args[0] == "--preview-continuation-only")
     PreviewContinuationChecks.Run(fixture.RootElement);
     return;
 }
+if (args.Length == 3 && args[0] == "--dotnet-worker-only")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    DotNetWorkerChecks.Run(fixture.RootElement, args[2]);
+    return;
+}
 if (args.Length == 2 && args[0] == "--battle-advice-only")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

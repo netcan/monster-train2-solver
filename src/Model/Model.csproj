@@ -10,5 +10,6 @@
     <InternalsVisibleTo Include="FixtureTools" />
     <InternalsVisibleTo Include="Probe" />
     <InternalsVisibleTo Include="MonsterTrain2Poju.Advisor" />
+    <InternalsVisibleTo Include="PojuPlannerWorker" />
   </ItemGroup>
 </Project>
