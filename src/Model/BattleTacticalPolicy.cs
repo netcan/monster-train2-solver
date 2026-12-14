@@ -27,6 +27,23 @@ namespace MonsterTrain2Poju.Model
                 room.Units.FirstOrDefault(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && unit.Health > 0)
                     ?.Modifiers?.IsChampion != true &&
                 room.Units.Any(unit => unit.Modifiers?.IsChampion == true && unit.Health > 0 && unit.Ability?.HasAbility == true));
+            // A free reform can supply a host that benefits from extra burnout.
+            // Keep the alternate seed's hand-first ordering for draw/RNG diversity.
+            if (prioritizeChampion && source.PlayRules.Cards.Any(rule => AddsBurnout(rule.Equipment) &&
+                context.Cards.Hand.Any(token => token.DataId == rule.DataId)))
+            {
+                foreach (var actor in source.Spawn.Train.Rooms.SelectMany(room => room.Units))
+                {
+                    if (actor is not { Team: CombatTeam.Player, Health: > 0, Ability: { HasAbility: true, CardCreation: { } creation } } ||
+                        !source.PlayRules.Cards.Any(rule => rule.DataId == creation.DataId && rule.Cost == 0 &&
+                            rule.Effects is [{ Recursion: { SelectionMode: "RandomToHand", CardType: "Monster", HasUpgrade: true } }]))
+                        continue;
+                    var reform = Abilities().SupportedCandidates.FirstOrDefault(candidate =>
+                        candidate.Action.ActivatorUnitId == actor.Id && !ExposesChampion(candidate) &&
+                        candidate.Result.State!.Spawn.Train.Context!.Cards.Hand.Count > context.Cards.Hand.Count);
+                    if (reform != null) return reform;
+                }
+            }
             var choices = context.Cards.Hand.Select(token =>
             {
                 CardPlayRule? rule = source.PlayRules.Cards.FirstOrDefault(item => item.DataId == token.DataId);
@@ -277,6 +294,13 @@ namespace MonsterTrain2Poju.Model
                 if (BattleHeuristicPolicy.RedundantEndlessUpgrade(source, action, rule, target)) return UnwantedTargetRank;
                 if (rule.Equipment != null)
                 {
+                    // Preserve permanent carries for later waves and reform activations.
+                    // Burnout equipment can extend a reformed unit instead.
+                    var equipment = EquipmentMergeModel.Definition(context, source.PlayRules, action.CardInstanceId);
+                    if (AddsBurnout(equipment) &&
+                        !(target.Status("ephemeral")?.Stacks > 0) &&
+                        (target.Modifiers?.IsChampion == true || target.Attacks > 1 || target.EquipmentCards?.Count > 0))
+                        return UnwantedTargetRank;
                     double value = EquipmentValue(room, target, action.CardInstanceId);
                     IReadOnlyList<int> equipped = target.EquipmentCards ?? Array.Empty<int>();
                     int replaced = Math.Max(0, equipped.Count - (target.Modifiers?.EquipmentLimit ?? 1) + 1);
@@ -344,6 +368,10 @@ namespace MonsterTrain2Poju.Model
                 return value;
             }
         }
+        private static bool AddsBurnout(EquipmentDefinition? equipment) =>
+            equipment?.Upgrades.Any(upgrade => upgrade.Statuses.Any(status =>
+                status.Id == "ephemeral" && status.Stacks == 1)) == true;
+
         private static bool OnlyBreaksShield(BattleTurnState before, PlayCardAction action, CardPlayRule rule, BattleTurnState after)
         {
             if (rule.OnCastEffects.Count != 0 || rule.Effects.Count == 0 || rule.Effects.Any(effect =>

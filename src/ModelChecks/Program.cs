@@ -18,6 +18,8 @@ if (args.Length == 2 && args[0] == "--corrupter-trial-rank-ten-only")
     var boss = result.State!.Spawn.Train.Rooms.SelectMany(r => r.Units)
         .Single(u => u.AssetKey == "Boss_Level8_Corrupter_TitanTrial");
     if (boss.MaxHealth != 6300) throw new InvalidOperationException($"Unexpected boss health {boss.MaxHealth}");
+    if (fixture.RootElement.TryGetProperty("Victory", out _))
+        CorrupterTacticalChecks.Run(fixture.RootElement, deployment);
     Console.WriteLine("CORRUPTER-TRIAL-RANK-TEN PASS");
     return;
 }

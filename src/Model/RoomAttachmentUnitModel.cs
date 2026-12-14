@@ -436,7 +436,7 @@ namespace MonsterTrain2Poju.Model
         {
             if (attachment is not { AttachmentType: RoomCapacityModel.PrimaryAttachment or RoomCapacityModel.EmbeddedAttachment,
                 CapacityDelta: 0, AffectsHeroes: true,
-                IgnoreBosses: false, EnergyPerTurnDelta: 0, MoonPhase: null, PreCombat: null, PostCombat: null,
+                EnergyPerTurnDelta: 0, MoonPhase: null, PreCombat: null, PostCombat: null,
                 CharacterFilters.Count: 0, CharacterUpgrades.Count: 1, StatusStackBonuses: null,
                 SpawnCopySubtype: null, CorruptionModifier: null, Echo: null }) return false;
 
@@ -451,7 +451,7 @@ namespace MonsterTrain2Poju.Model
                 upgrade is { AssetKey: "ZoneOfSilence", DataId: "5c47b876-dad4-4b81-9169-bfcb8ab62ca6",
                     Statuses: [{ Id: "silenced", Stacks: 1 }] };
             if (zone) return true;
-            if (upgrade.Statuses.Count != 0 || !attachment.AffectsMonsters) return false;
+            if (attachment.IgnoreBosses || upgrade.Statuses.Count != 0 || !attachment.AffectsMonsters) return false;
             return attachment switch
             {
                 { AssetKey: "EnchantedChamber", DataId: "00f55f64-c5c1-4d5e-9f59-f50413341c1e",
