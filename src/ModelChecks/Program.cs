@@ -1,5 +1,11 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
+if (args.Length == 2 && args[0] == "--partial-turn-refresh")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    PartialTurnChecks.Run(fixture.RootElement);
+    return;
+}
 if (args.Length == 2 && args[0] == "--upgraded-ability-preview")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

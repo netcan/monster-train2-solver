@@ -207,7 +207,7 @@ namespace MonsterTrain2Poju.Probe
                     daemonReuse: (candidate, observations, actualRoot, actualRootKey, token) =>
                         dotNetPlanner?.IsAvailable == true
                             ? dotNetPlanner.TryReuse(candidate, observations, actualRoot, actualRootKey, token)
-                            : DaemonReuseResult.Unavailable, improveWinningTurns: wholeBattle);
+                            : DaemonReuseResult.Unavailable, refineWholeBattleTurns: wholeBattle);
                 }
                 else
                 {

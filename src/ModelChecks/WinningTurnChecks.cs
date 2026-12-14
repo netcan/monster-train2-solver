@@ -32,7 +32,7 @@ internal static class WinningTurnChecks
                     return output!;
             }
             throw new InvalidOperationException("Simulated optional search failure.");
-        }, improveWinningTurns: true);
+        }, refineWholeBattleTurns: true);
         void WaitFor(Func<bool> done)
         {
             if (!SpinWait.SpinUntil(() => { session.Poll(); return done() || session.Error != null; }, 30000)
