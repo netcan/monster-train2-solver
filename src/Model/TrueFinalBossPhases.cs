@@ -55,7 +55,7 @@ namespace MonsterTrain2Poju.Model
                 boss.Phase == "Casting" && source.TrueFinalBoss.WaitedOnRelentless ||
                 boss.Controller.Groups.Count != 0 || boss.Controller.InitialAction != null ||
                 boss.Phase == "Casting" && boss.Controller.CurrentGroup != null ||
-                boss.Actions.Count != 0 || battle.ExternalInteractions.Count > 0 || battle.Spawn.ExternalInteractions.Count > 0 ||
+                boss.Actions.Count != 0 || battle.ExternalInteractions.Any(value => !BattleTurnModel.IsDeferredPersistentDiscard(value)) || battle.Spawn.ExternalInteractions.Count > 0 ||
                 battle.Spawn.Train.Rooms.Count != 4 || battle.Spawn.Train.Rooms.Where((room, index) => room.RoomIndex != index || room.Preview).Any() ||
                 world == null || LifeLinkModel.Validate(world) != null || world.CalculatingPreview || world.SharedPreviewHpChange != 0 ||
                 world.Actors.Count != 5 || world.Actors.Any(actor => !actor.Initialized || !actor.TrueFinalBoss || !actor.HasLifeLink || actor.Health <= 0) ||

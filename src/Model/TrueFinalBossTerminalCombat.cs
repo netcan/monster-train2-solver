@@ -31,9 +31,7 @@ namespace MonsterTrain2Poju.Model
                 links.Actors.Any(actor => actor.Id == unit.Id) &&
                 unit.Triggers.All(trigger => trigger.Kind is "OnSpawn" or "PostCombat" or "OnTrainRoomLoop") &&
                 unit.Statuses.All(status => status.Id is "buff" or "immobile" or "lifelink" or "pyrebound" or "spell shield" or "pyrebane" or "trample")) &&
-                source.Context!.Relics?.Any(relic => relic.IsCovenant == true
-                    ? !TrueFinalBossCovenantModel.KnownOwner(relic)
-                    : RelicModel.HasCombatEffects(relic)) != true &&
+                TrueFinalBossSpawningModel.SupportsRelics(source.Context!) &&
                 source.Units.Any(unit => unit.Id == targetId && assets.Contains(unit.AssetKey) && (unit.Health == 1 || earlyEntropy) &&
                     (!source.Preview || source.RoomIndex == 3 && unit.AssetKey == "Boss_Level9_Dominion_V2" ||
                         source.RoomIndex == 0 && unit.AssetKey == "Boss_Level9_Entropy_Bot_V2" &&

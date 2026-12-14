@@ -12,6 +12,7 @@ namespace MonsterTrain2Poju.Model
         internal static bool SupportsAlly(CombatUnit unit) => SupportsAlly(unit, null);
         internal static bool SupportsAlly(CombatUnit unit, CombatContext? context)
         {
+            if (SupportsSavageryAlly(unit, context)) return true;
             bool ordinary = SupportsOrdinaryAlly(unit, context);
             return unit.Team == CombatTeam.Player && !unit.IsPyre &&
             (unit.AssetKey == "TrainStewardBig" && unit.BaseAttack == 8 && unit.MaxHealth == 25 && unit.Size == 3 ||
@@ -77,6 +78,47 @@ namespace MonsterTrain2Poju.Model
                 action.Tests is { ShouldTest: true, FailToCast: false, CancelSubsequent: false, StrictTargets: false, MustHaveValidTargets: false } &&
                 action.Filters is { Health: "Both", RequiredStatuses.Count: 0, ExcludedStatuses.Count: 0, IgnoreBosses: false,
                     Subtype.Length: 0, ExcludedSubtypes.Count: 0 };
+        }
+
+        // The Pyre Heart installs a temporary slay trigger on each monster.
+        // Keep the source card and all triggers for the ordinary combat engine.
+        private static bool SupportsSavageryAlly(CombatUnit unit, CombatContext? context)
+        {
+            if (unit.Team != CombatTeam.Player || unit.IsPyre || !unit.CanAttack || unit.EndsBattleOnDeath ||
+                unit.Ability != null && unit.AssetKey != "MonsterHarvestAttack" || unit.EquipmentCards.Count != 0 ||
+                unit.Modifiers is not { SpawnerMatchesDefinition: true, IsClone: false } mods ||
+                context?.FindCard(unit.SpawnerCardId) is not { Temporary.Upgrades.Count: 1 } card ||
+                card.Temporary.Upgrades[0].AssetKey != "PyreHeartSavagery_UpgradeData" ||
+                context.Relics?.Any(r => r.AssetKey == "PyreHeartSavagery_ArtifactData") != true ||
+                card.ExternalInteractions.Count != 0 || card.MaskDescriptor?.Definition is not
+                    { CardType: "Monster", IsSpawner: true, HasSpawnData: true, CanAttack: true,
+                      AuthoredUnitAbility: false, EquipmentUnitAbility: false, AuthoredGraft: false } d ||
+                d.DataId != card.DataId || d.BaseSize != unit.Size ||
+                d.UnmodifiedSpawnAttack is not int attack || d.UnmodifiedSpawnHealth is not int health ||
+                mods.Upgrades.Any(m => !Numeric(m.Stats) || m.ExternalInteractions.Count != 0 ||
+                    m.AssetKey is not ("PyreHeartSavagery_BonusStats_UpgradeData" or "HealOnHarvestTrigger2")) ||
+                CardModifierModel.UpgradedStat(health, "Health", true, card.Permanent) +
+                    mods.Upgrades.Sum(m => (long)m.Stats.Health) != unit.MaxHealth)
+                return false;
+            // Growth is reflected in the permanent card after live kills, but
+            // temporary combat previews only update the actor.
+            long damage = CardModifierModel.UpgradedStat(attack, "Damage", true, card.Permanent);
+            long growth = mods.Upgrades.Sum(m => (long)m.Stats.Damage);
+            if (damage + growth != unit.BaseAttack && damage + mods.Upgrades
+                .Where(m => m.AssetKey == "HealOnHarvestTrigger2").Sum(m => (long)m.Stats.Damage) != unit.BaseAttack)
+                return false;
+            return unit.Triggers.Any(t => t.Kind == "OnKill" && t.Effects.Any(e => e.Type == "CardEffectAddCardUpgradeToUnits")) &&
+                unit.Triggers.All(t => t.Effects.All(e => t.Kind == "OnKill" &&
+                    e.Type is "CardEffectAddCardUpgradeToUnits" or "CardEffectRewardGold" ||
+                    t.Kind == "OnAttacking" && e.Type == "CardEffectAddStatusEffect" ||
+                    unit.AssetKey == "MonsterHarvestAttack" && (t.Kind, e.Type) is
+                        ("OnSpawn", "CardEffectAddStatusEffect" or "CardEffectResetCooldown") or
+                        ("OnOwnAbilityActivated", "CardEffectResetCooldown") or
+                        ("OnUnitAbilityAvailable", "CardEffectAddStatusEffect") or
+                        ("OnUnitAbilityUnavailable", "CardEffectRemoveStatusEffect") or
+                        ("OnAnyUnitDeathOnFloor", "CardEffectAddTempCardUpgradeToUnits"))) &&
+                unit.Statuses.All(s => s.Id is "buff" or "unit_ability" or "unit_ability_available" or "ephemeral" or "titanite" or "multistrike" or "ambush" or "sweep" or "corruption" ||
+                    CapturedBattleStatus(unit, s, context));
         }
 
         private static bool SupportsOrdinaryAlly(CombatUnit unit, CombatContext? context)
@@ -155,6 +197,7 @@ namespace MonsterTrain2Poju.Model
             // Temporary-copy API evidence does not admit arbitrary room combat
             // with a mixture of primary actors and independent copies.
             if (links?.TemporaryPreviewIds != null && !maximumPreview) return false;
+            bool localPreview = room.Preview && links is { CalculatingPreview: true, TemporaryPreviewIds: null } && world?.TemporaryPreviewUnitIds != null && world.Rooms.All(floor => floor.Preview == (floor.RoomIndex == room.RoomIndex));
             if (links == null || LifeLinkModel.Validate(links) != null || room.Preview != (links.CalculatingPreview || links.TemporaryPreviewIds != null) ||
                 !room.Preview && links.SharedPreviewHpChange != 0 || links.Actors.Count != 5 ||
                 links.Actors.Any(actor => !actor.Initialized || !actor.TrueFinalBoss || !actor.HasLifeLink || actor.Health <= 0 ||
@@ -162,7 +205,7 @@ namespace MonsterTrain2Poju.Model
                 world?.AutomaticLifecycle != true || world.Preview != room.Preview || world.Rooms.Count != 4 ||
                 links.TemporaryPreviewIds != null && (world.TemporaryPreviewUnitIds == null ||
                     !links.TemporaryPreviewIds.ToHashSet().SetEquals(world.TemporaryPreviewUnitIds.Where(id => links.Actors.Any(actor => actor.Id == id)))) ||
-                world.Rooms.Where((floor, index) => floor.RoomIndex != index || floor.Preview != room.Preview ||
+                world.Rooms.Where((floor, index) => floor.RoomIndex != index || !localPreview && floor.Preview != room.Preview ||
                     floor.ExternalInteractions.Any(interaction => !(maximumPreview && links.TemporaryPreviewIds != null &&
                         interaction == "Outer train boss" && floor.Units.Any(unit => unit.AssetKey == "Boss_Level9_Entropy_Top_V2")))).Any()) return false;
             CombatUnit[] units = world.Rooms.SelectMany(floor => floor.Units).ToArray();

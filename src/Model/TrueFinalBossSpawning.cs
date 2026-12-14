@@ -51,6 +51,29 @@ namespace MonsterTrain2Poju.Model
     }
     public static class TrueFinalBossSpawningModel
     {
+        // RelicModel.Validate owns payload validation. Only admit effects whose
+        // callbacks are handled here or outside the boss creation sequence.
+        internal static bool SupportsRelics(CombatContext context)
+        {
+            if (context.Relics == null) return true;
+            var owners = context.Relics.Where(r => r.IsCovenant == true).ToArray();
+            return (owners.All(TrueFinalBossCovenantModel.KnownOwner) ||
+                    TrueFinalBossCovenantModel.CalibratedOrdinaryWaveOwners(owners)) &&
+                !context.Relics.Any(r => r.IsCovenant != true && UnsupportedRelic(r)) &&
+                RelicModel.Validate(context) == null;
+        }
+
+        internal static bool UnsupportedRelic(CombatRelicState relic) =>
+            RelicModel.HasCombatEffects(relic) && relic.EffectTypes.Any(effect =>
+                effect == RelicSpawnSilenceModel.Effect ? RelicSpawnSilenceModel.Validate(relic) != null :
+                effect == RelicAfterSpawnChanceStatusModel.Effect ? RelicSpawnRetreatModel.Validate(relic) != null :
+                effect is not (
+                "RelicEffectDamageOnExhaust" or "RelicEffectChangeFloorCapacity" or
+                "RelicEffectIncreasePyreHealth" or "RelicEffectIncreasePyreAttack" or
+                "RelicEffectAddRemoveTempUpgradeOnUnitTrigger" or "RelicEffectDrawOnPreOpeningDrawCascade" or
+                "RelicEffectChangeStartingHandSize" or "RelicEffectFreezeRandomCards" or
+                "RelicEffectAddStatusEffectOnOtherStatusRemoved" or "RelicEffectAddTempUpgrade"));
+
         // Integrate the calibrated creation boundary with the global controller
         // and persistent HeroManager flags carried through subsequent turns.
         public static BattleTurnResult ApplyQueued(BattleTurnState source)
@@ -119,11 +142,11 @@ namespace MonsterTrain2Poju.Model
                 train.Rooms.Any(room => room.Preview || room.Units.Any(unit => !unit.IsPyre && !TrueFinalBossCombatModel.SupportsAlly(unit, train.Context)) ||
                     room.ExternalInteractions.Any(value => value != "Queued final bosses")) ||
                 battle.PlayRules == null || battle.PlayRules.Rooms.Any(room => !room.Enabled) ||
-                battle.MoonPhaseTrackingActive == true || battle.ExternalInteractions.Count > 0 || old.ExternalInteractions.Count > 0 ||
+                battle.MoonPhaseTrackingActive == true || battle.ExternalInteractions.Any(value => !BattleTurnModel.IsDeferredPersistentDiscard(value)) || old.ExternalInteractions.Count > 0 ||
                 captured?.SpawnPoints == null || captured.LifeLinks != null || captured.Enchantments?.AutomaticLifecycle != true ||
                 captured.Enchantments.RetainedUnits.Count != 0 || captured.Enchantments.EnchanterIds.Count != 0 ||
                 captured.Relics?.Any(relic => relic.IsCovenant == true ? !covenantBirth :
-                    RelicModel.HasCombatEffects(relic)) == true ||
+                    UnsupportedRelic(relic)) == true ||
                 old.OuterBoss != null || old.QueuedOuterBoss != null)
                 return Fail("True-final-boss birth requires the calibrated fresh five-actor route, enabled floors and relic context.");
             for (int index = 0; index < 5; index++)
@@ -192,11 +215,27 @@ namespace MonsterTrain2Poju.Model
             context = context.WithSpawnPoints(points.WithState(groups, owners));
             // OnSpawn runs after the complete Entropy group has entered its
             // rooms and before its middle/top aliases link to the bottom body.
-            CardGenerationResult generated = CardGenerationModel.Apply(context, generation);
-            if (!generated.Supported) return Fail(generated.UnsupportedReason!);
-            context = generated.Context!;
-            created[2] = created[2].WithTriggers(created[2].Triggers.Select(trigger => trigger.Kind == "OnSpawn"
-                ? trigger.Fired(trigger.Effects) : trigger).ToArray());
+            // HeroManager runs each body's own trigger before the relic trigger.
+            // Unlike normal waves, this path never queues AfterSpawnEnchant.
+            var silence = context.Relics?.FirstOrDefault(r => r.EffectTypes.Contains(RelicSpawnSilenceModel.Effect));
+            for (int i = 0; i < created.Length; i++)
+            {
+                if (i == 2)
+                {
+                    CardGenerationResult generated = CardGenerationModel.Apply(context, generation);
+                    if (!generated.Supported) return Fail(generated.UnsupportedReason!);
+                    context = generated.Context!;
+                    created[i] = created[i].WithTriggers(created[i].Triggers.Select(trigger => trigger.Kind == "OnSpawn"
+                        ? trigger.Fired(trigger.Effects) : trigger).ToArray());
+                }
+                if (silence == null || !RelicSpawnSilenceModel.Eligible(created[i], "OnSpawn")) continue;
+                var room = new RoomCombatState(Floors[i], train.Rooms[Floors[i]].Deployment,
+                    new[] { created[i] }, Array.Empty<string>(), context);
+                var result = RelicSpawnSilenceModel.ApplyOne(room, created[i].Id, silence);
+                if (!result.Supported) return Fail(result.UnsupportedReason!);
+                created[i] = result.State!.Units.Single();
+                context = result.State.Context!;
+            }
             context = context.WithLifeLinks(new LifeLinkContext(created.Select((unit, index) => new LifeLinkActor(unit.Id,
                 index >= 3 ? created[2].Id : 0, unit.Health, unit.Health, true, true, true, index >= 2)).ToArray(), false, 0));
             RoomCombatState[] rooms = train.Rooms.Select(room => new RoomCombatState(room.RoomIndex, room.Deployment,
