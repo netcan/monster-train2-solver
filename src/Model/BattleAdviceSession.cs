@@ -274,7 +274,7 @@ namespace MonsterTrain2Poju.Model
                     (PreviewContinuationReuse.HasPreviewOnlyDeltaCandidate(observed, state) &&
                      PreviewContinuationReuse.MatchesPreviewNormalized(observed, state, ignoreRoomSelection: true))));
                 if (Current is { CurrentActionOnly: false }) reusable = Current;
-                else if (Progressive is { CurrentActionOnly: false }) { reusable = Progressive; continuation = Progressive.Continuation; }
+                else RetainProgressive();
                 if (!browsing) { generation++; cancellation?.Cancel(); }
                 if (reusable != null) reuseObservations.Add(new SelectionAdviceReuse.Observation(state));
                 currentKey = fullStateKey; observed = state;
@@ -291,6 +291,17 @@ namespace MonsterTrain2Poju.Model
             Poll();
         }
 
+        private void RetainProgressive()
+        {
+            if (Progressive is not { CurrentActionOnly: false } advice) return;
+            reusable = advice;
+            continuation = advice.Continuation;
+            // The verified progressive root already accounts for the worker's
+            // input prefix. Keep only callbacks that arrived after capture.
+            reuseObservations.RemoveRange(0, workerObservationCount);
+            workerObservationCount = 0;
+        }
+
         public void Invalidate() => Invalidate(false);
 
         // Input/animation boundaries hide the old publication immediately, but
@@ -303,7 +314,7 @@ namespace MonsterTrain2Poju.Model
             observationVersion++;
             if (!preserveContinuation) { continuation = null; reusable = null; reuseObservations.Clear(); }
             else if (Current is { CurrentActionOnly: false }) reusable = Current;
-            else if (Progressive is { CurrentActionOnly: false }) { reusable = Progressive; continuation = Progressive.Continuation; }
+            else RetainProgressive();
             if (reusable == null && continuation == null) reuseObservations.Clear();
             if (currentKey != null) generation++;
             currentKey = pendingKey = null; pending = null;

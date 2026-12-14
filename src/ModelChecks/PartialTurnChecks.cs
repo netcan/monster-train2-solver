@@ -6,6 +6,7 @@ internal static class PartialTurnChecks
     internal static void Run(FixtureValue fixture)
     {
         var root = fixture.GetProperty("Root").Deserialize<BattleTurnState>()!;
+        var initial = root;
         var route = fixture.GetProperty("Steps").Deserialize<BattleSearchStep[]>()!;
         int[] ends = route.Select((s, i) => s.IsEndTurn ? i + 1 : 0).Where(i => i > 0).ToArray();
         BattlePlanResult Window(BattleTurnState from, int start, int end)
@@ -33,6 +34,11 @@ internal static class PartialTurnChecks
                 case 4: return new VerifiedSearchOutput(Window(state, ends[2], route.Length), null, TimeSpan.Zero, false);
                 default: throw new InvalidOperationException("Unexpected search.");
             }
+        }, daemonReuse: (candidate, history, state, _, _) =>
+        {
+            if (candidate.IsProgressive && (history.Count != 1 || history[0].Root != state))
+                throw new InvalidOperationException("Progressive reuse included checkpoints from the previous plan.");
+            return DaemonReuseResult.Unavailable;
         }, refineWholeBattleTurns: true);
         void WaitFor(Func<bool> ready)
         {
@@ -65,6 +71,19 @@ internal static class PartialTurnChecks
         if (calls != 4 || session.Current!.Plan.Outcome != RoomOutcome.BattleWon)
             throw new InvalidOperationException("A complete win must replace a partial forecast even when it costs health.");
         BattleAdviceSession.Verify(root, session.Current.Plan);
+        // Play while the background improvement is still pending.
+        session.Invalidate();
+        release.Reset();
+        calls = 0;
+        root = initial;
+        session.Observe(root, keys.Key(root));
+        WaitFor(() => session.Current != null);
+        Advance(0, ends[0]);
+        WaitFor(() => session.Progressive != null && Volatile.Read(ref calls) == 2);
+        Advance(ends[0], ends[0] + 1);
+        WaitFor(() => session.Current != null);
+        if (calls != 2 || !session.Current!.ReusedContinuation)
+            throw new InvalidOperationException("Re-searched after playing a progressive recommendation.");
         Console.WriteLine("PARTIAL-TURN PASS: one refresh per turn, retained fallback, longer window and winning replacement.");
     }
 }
