@@ -135,6 +135,19 @@ internal static class DotNetWorkerChecks
         Require(unrelated.Status == DaemonReuseStatus.Unavailable,
             $"Worker used an unrelated cached plan at the same root: {unrelated.Status}");
 
+        // Progressive and final searches can tie on both score and length
+        // while proposing different actions. Neither may stand in for the other.
+        var current = latestAdvice.Plan;
+        var reordered = new BattlePlanResult(current.State, current.Outcome, current.Steps.Reverse().ToArray(),
+            current.Score, current.TurnsCompleted, 0, 0, 0, TimeSpan.Zero, false, false, false, false, true,
+            Array.Empty<UnsupportedActionAttempt>(), null);
+        var sameScore = new BattleAdvice(latestAdvice.Root, latestAdvice.RootKey, reordered,
+            TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0);
+        var tied = daemon.TryReuse(sameScore, new[] { new SelectionAdviceReuse.Observation(divergedState) },
+            divergedState, Key(divergedState), CancellationToken.None);
+        Require(tied.Status == DaemonReuseStatus.Unavailable,
+            $"Worker replaced a tied route with different actions: {tied.Status}");
+
         var fakeCandidate = new BattleAdvice(latestAdvice.Root, "UNKNOWN-CACHE-KEY-0000", latestAdvice.Plan,
             TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0, latestAdvice.Continuation);
         DaemonReuseResult cacheMissResult = daemon.TryReuse(fakeCandidate,

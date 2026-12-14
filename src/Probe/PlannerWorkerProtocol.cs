@@ -37,6 +37,7 @@ namespace MonsterTrain2Poju.Probe
             public string? CandidateRootKey { get; set; }
             public int CandidateSteps { get; set; }
             public double? CandidateScore { get; set; }
+            public string? CandidateRouteKey { get; set; }
             public string? CoreLibAssemblyName { get; set; }
             public BattleTurnState? Root { get; set; }
             public WireObservation[]? Observations { get; set; }

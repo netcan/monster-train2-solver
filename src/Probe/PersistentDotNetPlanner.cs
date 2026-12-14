@@ -286,6 +286,7 @@ namespace MonsterTrain2Poju.Probe
                         wireObservations[i] = new PlannerWorkerProtocol.WireObservation { Room = -1, Root = obs.Root };
                 }
 
+                using var routeKeys = new BattleStateKeys();
                 var request = new PlannerWorkerProtocol.RequestMessage
                 {
                     Type = "reuse",
@@ -294,6 +295,7 @@ namespace MonsterTrain2Poju.Probe
                     CandidateRootKey = candidate.RootKey,
                     CandidateSteps = candidate.Plan.Steps.Count,
                     CandidateScore = candidate.Plan.Score,
+                    CandidateRouteKey = routeKeys.SnapshotKey(candidate.Plan.Steps.ToArray()),
                     CoreLibAssemblyName = typeof(int).Assembly.FullName,
                     Root = actualRoot,
                     Observations = wireObservations

@@ -17,6 +17,7 @@ namespace MonsterTrain2Poju.PlannerWorker
         {
             public required BattleTurnState Root { get; init; }
             public required string RootKey { get; init; }
+            public required string RouteKey { get; init; }
             public required BattlePlanResult Plan { get; init; }
             public required VerifiedAdviceContinuation Continuation { get; init; }
         }
@@ -119,16 +120,18 @@ namespace MonsterTrain2Poju.PlannerWorker
         }
 
         private static void CacheAdvice(BattleTurnState root, string rootKey, BattlePlanResult plan,
-            VerifiedAdviceContinuation? continuation)
+            VerifiedAdviceContinuation? continuation, string? targetCoreLib)
         {
             if (continuation == null || string.IsNullOrEmpty(rootKey)) return;
+            using var routeKeys = new BattleStateKeys(false, false, targetCoreLib: targetCoreLib);
+            string routeKey = routeKeys.SnapshotKey(plan.Steps.ToArray());
             lock (cacheGate)
             {
                 for (int i = adviceCache.Count - 1; i >= 0; i--)
                 {
                     CachedAdvice existing = adviceCache[i];
                     if (existing.RootKey == rootKey && existing.Plan.Steps.Count == plan.Steps.Count &&
-                        existing.Plan.Score == plan.Score)
+                        existing.Plan.Score == plan.Score && existing.RouteKey == routeKey)
                         adviceCache.RemoveAt(i);
                 }
                 if (adviceCache.Count >= MaxCachedAdvices)
@@ -137,6 +140,7 @@ namespace MonsterTrain2Poju.PlannerWorker
                 {
                     Root = root,
                     RootKey = rootKey,
+                    RouteKey = routeKey,
                     Plan = plan,
                     Continuation = continuation
                 });
@@ -144,7 +148,7 @@ namespace MonsterTrain2Poju.PlannerWorker
         }
 
         private static BattleAdvice? TryLookupCachedAdvice(string candidateRootKey, int candidateSteps,
-            double? candidateScore, string? targetCoreLib, CancellationToken token)
+            double? candidateScore, string? candidateRouteKey, string? targetCoreLib, CancellationToken token)
         {
             CachedAdvice[] snapshot;
             lock (cacheGate)
@@ -155,7 +159,7 @@ namespace MonsterTrain2Poju.PlannerWorker
                     if (hit.RootKey != candidateRootKey) continue;
                     bool stepsMatch = candidateSteps <= 0 || hit.Plan.Steps.Count == candidateSteps;
                     bool scoreMatch = !candidateScore.HasValue || hit.Plan.Score == candidateScore.Value;
-                    if (stepsMatch && scoreMatch)
+                    if (stepsMatch && scoreMatch && (candidateRouteKey == null || candidateRouteKey == hit.RouteKey))
                         return new BattleAdvice(hit.Root, hit.RootKey, hit.Plan,
                             TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0, hit.Continuation);
                 }
@@ -174,6 +178,12 @@ namespace MonsterTrain2Poju.PlannerWorker
                 if (delta <= 0 || delta >= entry.Plan.Steps.Count) continue;
                 if (candidateSteps > 0 && entry.Plan.Steps.Count - delta != candidateSteps) continue;
                 if (candidateScore.HasValue && entry.Plan.Score != candidateScore.Value) continue;
+
+                if (candidateRouteKey != null)
+                {
+                    using var routeKeys = new BattleStateKeys(false, false, targetCoreLib: targetCoreLib);
+                    if (routeKeys.SnapshotKey(entry.Plan.Steps.Skip(delta).ToArray()) != candidateRouteKey) continue;
+                }
 
                 BattleTurnState state = entry.Root;
                 bool ok = true;
@@ -202,7 +212,7 @@ namespace MonsterTrain2Poju.PlannerWorker
                 }
                 BattlePlanResult remaining = VerifiedAdviceContinuation.Remaining(entry.Plan, delta);
                 VerifiedAdviceContinuation shifted = entry.Continuation.AdvanceBy(delta);
-                CacheAdvice(state, candidateRootKey, remaining, shifted);
+                CacheAdvice(state, candidateRootKey, remaining, shifted, targetCoreLib);
                 return new BattleAdvice(state, candidateRootKey, remaining,
                     TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0, shifted);
             }
@@ -225,7 +235,7 @@ namespace MonsterTrain2Poju.PlannerWorker
 
                 string? targetCoreLib = request.CoreLibAssemblyName;
                 BattleAdvice? cached = TryLookupCachedAdvice(request.CandidateRootKey, request.CandidateSteps,
-                    request.CandidateScore, targetCoreLib, token);
+                    request.CandidateScore, request.CandidateRouteKey, targetCoreLib, token);
                 if (cached == null)
                 {
                     Send(new PlannerWorkerProtocol.ResponseMessage
@@ -337,7 +347,7 @@ namespace MonsterTrain2Poju.PlannerWorker
                 verifyWatch.Stop();
                 token.ThrowIfCancellationRequested();
 
-                CacheAdvice(actual, actualKey, plan, proof);
+                CacheAdvice(actual, actualKey, plan, proof, targetCoreLib);
                 Send(new PlannerWorkerProtocol.ResponseMessage
                 {
                     Type = "result",
@@ -473,7 +483,7 @@ namespace MonsterTrain2Poju.PlannerWorker
                                         }
                                         pv.Stop();
                                         if (pToken.IsCancellationRequested || pProof == null) continue;
-                                        CacheAdvice(request.Root, request.RootKey, next, pProof);
+                                        CacheAdvice(request.Root, request.RootKey, next, pProof, targetCoreLib);
                                         Send(new PlannerWorkerProtocol.ResponseMessage
                                         {
                                             Type = "progressive",
@@ -530,7 +540,7 @@ namespace MonsterTrain2Poju.PlannerWorker
                         finalStateKey = fk.Key(plan.State);
                     }
                     verified = true;
-                    CacheAdvice(request.Root, request.RootKey, plan, proof);
+                    CacheAdvice(request.Root, request.RootKey, plan, proof, targetCoreLib);
                 }
                 verifyWatch.Stop();
                 token.ThrowIfCancellationRequested();
