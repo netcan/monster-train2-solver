@@ -269,11 +269,11 @@ namespace MonsterTrain2Poju.Model
             }
             bool Better(Node left, Node right) => left.Score < right.Score ||
                 left.Score == right.Score && left.PositionCost < right.PositionCost;
-            Node Child(Node parent, BattleTurnState state, RoomOutcome outcome, BattleSearchStep step)
+            Node Child(Node parent, BattleTurnState state, RoomOutcome outcome, BattleSearchStep step, bool rememberPrefix = false)
             {
                 var steps = parent.Steps.Concat(new[] { step }).ToArray();
                 return new Node(state, outcome, steps, parent.Turns + (step.IsEndTurn ? 1 : 0),
-                    step.IsEndTurn ? 0 : parent.Actions + 1, Score(state, outcome));
+                    step.IsEndTurn ? 0 : parent.Actions + 1, Score(state, outcome), rememberPrefix && options.SearchToBattleEnd ? parent : null);
             }
             IReadOnlyList<BattleEndTurnCandidate> EndTurns(BattleTurnState state, bool finishFirstTurn = false)
             {
@@ -287,6 +287,21 @@ namespace MonsterTrain2Poju.Model
             BattleEndTurnCandidate? BestEndTurn(BattleTurnState state, bool finishFirstTurn = false) => EndTurns(state, finishFirstTurn)
                 .OrderBy(end => Score(end.Result.State!, end.Result.Outcome))
                 .ThenBy(end => PositionCost(end.Result.State!, end.Result.Outcome)).FirstOrDefault();
+
+            // An individually supported play can leave an unsupported combat.
+            // Retry shorter prefixes of this turn only, charging each EndTurn
+            // to the same search budget. Never rewind a resolved defeat.
+            BattleEndTurnCandidate? FinishSeedTurn(ref Node node)
+            {
+                var ended = BestEndTurn(node.State);
+                while (ended == null && node.Prefix is { } previous && !Stop())
+                {
+                    nodes++;
+                    node = previous;
+                    ended = BestEndTurn(node.State);
+                }
+                return ended;
+            }
 
             // Every rollout shares the node/time budget. With the optional
             // tactical seed, spend it on deployment first: completing an empty
@@ -473,11 +488,11 @@ namespace MonsterTrain2Poju.Model
                     }
                     else actionLimit = true;
                     if (chosen != null)
-                        current = Child(current, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false));
+                        current = Child(current, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false), rememberPrefix: true);
                     else
                     {
                         if (cancellationToken.IsCancellationRequested || earlyStop?.Reached == true) break;
-                        BattleEndTurnCandidate? ended = BestEndTurn(current.State);
+                        BattleEndTurnCandidate? ended = FinishSeedTurn(ref current);
                         if (ended == null) break;
                         current = Child(current, ended.Result.State!, ended.Result.Outcome, ended.Step);
                         if (trail != null && !Terminal(current)) trail.Add(current);
@@ -517,11 +532,11 @@ namespace MonsterTrain2Poju.Model
                     }
                     else actionLimit = true;
                     if (chosen != null)
-                        tactical = Child(tactical, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false));
+                        tactical = Child(tactical, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false), rememberPrefix: true);
                     else
                     {
                         if (cancellationToken.IsCancellationRequested || earlyStop?.Reached == true) break;
-                        BattleEndTurnCandidate? ended = BestEndTurn(tactical.State);
+                        BattleEndTurnCandidate? ended = FinishSeedTurn(ref tactical);
                         if (ended == null) break;
                         tactical = Child(tactical, ended.Result.State!, ended.Result.Outcome, ended.Step);
                         if (tacticalTrail != null && !Terminal(tactical)) tacticalTrail.Add(tactical);
@@ -620,7 +635,7 @@ namespace MonsterTrain2Poju.Model
                 else actionLimit = true;
                 if (chosen != null)
                 {
-                    strength = Child(strength, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false));
+                    strength = Child(strength, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false), rememberPrefix: true);
                     Consider(strength);
                     // Deployment needs a cheap partial fallback while placing
                     // several units. Later turns first finish their card sequence:
@@ -634,7 +649,7 @@ namespace MonsterTrain2Poju.Model
                 else
                 {
                     if (cancellationToken.IsCancellationRequested || earlyStop?.Reached == true) break;
-                    BattleEndTurnCandidate? ended = BestEndTurn(strength.State);
+                    BattleEndTurnCandidate? ended = FinishSeedTurn(ref strength);
                     if (ended == null) break;
                     strength = Child(strength, ended.Result.State!, ended.Result.Outcome, ended.Step);
                     if (strengthTrail != null && !Terminal(strength)) strengthTrail.Add(strength);
@@ -676,11 +691,11 @@ namespace MonsterTrain2Poju.Model
                                     }
                                     else actionLimit = true;
                                     if (move != null)
-                                        alternate = Child(alternate, move.Result.State!, move.Result.Outcome, new BattleSearchStep(move.Action, false));
+                                        alternate = Child(alternate, move.Result.State!, move.Result.Outcome, new BattleSearchStep(move.Action, false), rememberPrefix: true);
                                     else
                                     {
                                         if (StopTransitions()) break;
-                                        BattleEndTurnCandidate? nextTurn = BestEndTurn(alternate.State);
+                                        BattleEndTurnCandidate? nextTurn = FinishSeedTurn(ref alternate);
                                         if (nextTurn == null) break;
                                         alternate = Child(alternate, nextTurn.Result.State!, nextTurn.Result.Outcome, nextTurn.Step);
                                     }
@@ -736,11 +751,11 @@ namespace MonsterTrain2Poju.Model
                     }
                     else actionLimit = true;
                     if (chosen != null)
-                        alternate = Child(alternate, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false));
+                        alternate = Child(alternate, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false), rememberPrefix: true);
                     else
                     {
                         if (cancellationToken.IsCancellationRequested || earlyStop?.Reached == true) break;
-                        BattleEndTurnCandidate? ended = BestEndTurn(alternate.State);
+                        BattleEndTurnCandidate? ended = FinishSeedTurn(ref alternate);
                         if (ended == null) break;
                         alternate = Child(alternate, ended.Result.State!, ended.Result.Outcome, ended.Step);
                         if (seedTrail != null && !Terminal(alternate)) seedTrail.Add(alternate);
@@ -781,14 +796,14 @@ namespace MonsterTrain2Poju.Model
                     else actionLimit = true;
                     if (chosen != null)
                     {
-                        policy = Child(policy, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false));
+                        policy = Child(policy, chosen.Result.State!, chosen.Result.Outcome, new BattleSearchStep(chosen.Action, false), rememberPrefix: true);
                         Consider(policy);
                         if (policy.Steps.Count == 1) Rollout(policy);
                     }
                     else
                     {
                         if (StopTransitions()) break;
-                        BattleEndTurnCandidate? ended = BestEndTurn(policy.State);
+                        BattleEndTurnCandidate? ended = FinishSeedTurn(ref policy);
                         if (ended == null) break;
                         policy = Child(policy, ended.Result.State!, ended.Result.Outcome, ended.Step);
                         Consider(policy);
@@ -909,8 +924,10 @@ namespace MonsterTrain2Poju.Model
             public int Actions { get; }
             public double Score { get; }
             public double PositionCost { get; }
-            public Node(BattleTurnState state, RoomOutcome outcome, IReadOnlyList<BattleSearchStep> steps, int turns, int actions, double score)
+            public Node? Prefix { get; }
+            public Node(BattleTurnState state, RoomOutcome outcome, IReadOnlyList<BattleSearchStep> steps, int turns, int actions, double score, Node? prefix = null)
             {
+                Prefix = prefix;
                 State = state; Outcome = outcome; Steps = steps; Turns = turns; Actions = actions; Score = score;
                 // The public score caps positional value below a single Pyre
                 // HP. Keep useful actions distinguishable on that plateau,

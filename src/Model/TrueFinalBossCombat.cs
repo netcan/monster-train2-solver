@@ -106,18 +106,33 @@ namespace MonsterTrain2Poju.Model
             long growth = mods.Upgrades.Sum(m => (long)m.Stats.Damage);
             if (damage + growth != unit.BaseAttack && damage + mods.Upgrades
                 .Where(m => m.AssetKey == "HealOnHarvestTrigger2").Sum(m => (long)m.Stats.Damage) != unit.BaseAttack)
-                return false;
+            {
+                // A preview can add more kills after the same actor already
+                // grew in live combat. Only the current spawn's last permanent
+                // record overlaps the accumulated actor modifier.
+                const string slay = "PyreHeartSavagery_BonusStats_UpgradeData";
+                var applied = mods.Upgrades.Where(m => m.AssetKey == slay).ToArray();
+                var live = card.Permanent.Upgrades.LastOrDefault(m => m.AssetKey == slay);
+                if (context.LifeLinks?.CalculatingPreview != true || applied.Length != 1 ||
+                    live == null || live.DataId != applied[0].DataId || live.Stats.Damage <= 0 ||
+                    live.Stats.Damage >= applied[0].Stats.Damage ||
+                    damage + growth - live.Stats.Damage != unit.BaseAttack) return false;
+            }
             return unit.Triggers.Any(t => t.Kind == "OnKill" && t.Effects.Any(e => e.Type == "CardEffectAddCardUpgradeToUnits")) &&
                 unit.Triggers.All(t => t.Effects.All(e => t.Kind == "OnKill" &&
                     e.Type is "CardEffectAddCardUpgradeToUnits" or "CardEffectRewardGold" ||
                     t.Kind == "OnAttacking" && e.Type == "CardEffectAddStatusEffect" ||
+                    (unit.AssetKey, t.Kind, e.Type) is
+                        ("MonsterTombExploding", "OnDeath", "CardEffectDamage") or
+                        ("MoltenEncasement", "OnDeath", "CardEffectAddStatusEffect") or
+                        ("MonsterBlightedTotem", "CardSpellPlayed", "CardEffectAddStatusEffect") ||
                     unit.AssetKey == "MonsterHarvestAttack" && (t.Kind, e.Type) is
                         ("OnSpawn", "CardEffectAddStatusEffect" or "CardEffectResetCooldown") or
                         ("OnOwnAbilityActivated", "CardEffectResetCooldown") or
                         ("OnUnitAbilityAvailable", "CardEffectAddStatusEffect") or
                         ("OnUnitAbilityUnavailable", "CardEffectRemoveStatusEffect") or
                         ("OnAnyUnitDeathOnFloor", "CardEffectAddTempCardUpgradeToUnits"))) &&
-                unit.Statuses.All(s => s.Id is "buff" or "unit_ability" or "unit_ability_available" or "ephemeral" or "titanite" or "multistrike" or "ambush" or "sweep" or "corruption" ||
+                unit.Statuses.All(s => s.Id is "buff" or "unit_ability" or "unit_ability_available" or "ephemeral" or "titanite" or "multistrike" or "ambush" or "sweep" or "corruption" or "stealth" ||
                     CapturedBattleStatus(unit, s, context));
         }
 

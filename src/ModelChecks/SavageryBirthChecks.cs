@@ -37,6 +37,20 @@ internal static class SavageryBirthChecks
             var first = Advance(deployed);
             if (Advance(first).Spawn.Turn != 2) throw new InvalidOperationException("Blocked first combat.");
         }
+        // The greedy deployment adds unsupported equipment after five legal
+        // summons. Losing the whole turn here used to publish four empty turns.
+        foreach (var (budget, floor, minimumTurns) in new[] { (13, 2, 1), (44, 1, 6) })
+        {
+            var options = new BattlePlannerOptions(budget, 3, 8, timeLimit: TimeSpan.FromSeconds(60),
+                preferredDeploymentRoom: floor, useTacticalSeed: true, allowShorterHorizon: true,
+                searchToBattleEnd: true);
+            var plan = BattlePlanner.Plan(root, keys.Key, options);
+            if (plan.ExpandedNodes > budget || plan.TurnsCompleted < minimumTurns ||
+                plan.Steps.TakeWhile(s => !s.IsEndTurn).Count() < 5 ||
+                !plan.Steps.Last().IsEndTurn || plan.Outcome == RoomOutcome.PlayerDefeated)
+                throw new InvalidOperationException($"Lost playable deployment under {budget} nodes.");
+            BattleAdviceSession.Verify(root, plan);
+        }
         if (keys.Key(root) != original) throw new InvalidOperationException("Mutated original snapshot.");
         Console.WriteLine("SAVAGERY-BIRTH PASS five linked bodies, five allied deployments and frozen discard.");
     }
