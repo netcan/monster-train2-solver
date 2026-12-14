@@ -509,7 +509,7 @@ namespace MonsterTrain2Poju.Probe
             bool terminal = AdvisorForecastPresentation.IsTerminal(advice.Plan.Outcome);
             string forecast = advice.CurrentActionOnly ? AdvisorForecastPresentation.CurrentActionOnly :
                 AdvisorForecastPresentation.Describe(advice.Plan.Outcome, advice.Plan.TurnsCompleted,
-                    PyreHealth(root), PyreHealth(advice.Plan.State));
+                    PyreHealth(root), PyreHealth(advice.Plan.State), advice.Plan.State);
             Text body = Field<Text>("body");
             string actionText = first.IsEndTurn ? "结束回合" : "第 " + (first.Action!.RoomIndex + 1) + " 层";
             Require(body.isActiveAndEnabled && body.text.StartsWith(forecast, StringComparison.Ordinal) && body.text.Contains(actionText),

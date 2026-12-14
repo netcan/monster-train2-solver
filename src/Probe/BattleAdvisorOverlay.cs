@@ -954,7 +954,7 @@ namespace MonsterTrain2Poju.Probe
             var text = new StringBuilder();
             text.Append(advice.CurrentActionOnly ? AdvisorForecastPresentation.CurrentActionOnly :
                 tentative ? "临时步骤 · 结果与手牌位置待核对" :
-                AdvisorForecastPresentation.Describe(plan.Outcome, plan.TurnsCompleted, initialHp, hp));
+                AdvisorForecastPresentation.Describe(plan.Outcome, plan.TurnsCompleted, initialHp, hp, plan.State));
             if (!tentative && plan.UsedShorterHorizon && !plan.SearchedToBattleEnd)
                 text.Append("\n目标 ").Append(plan.RequestedTurns).Append(" 回合，预算内完成 ").Append(plan.TurnsCompleted).Append(" 回合");
             FullBattleTrace trace = FullBattleTrace.Active!;

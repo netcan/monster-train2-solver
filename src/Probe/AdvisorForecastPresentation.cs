@@ -15,15 +15,24 @@ namespace MonsterTrain2Poju.Probe
         internal static bool IsTerminal(RoomOutcome outcome) =>
             outcome is RoomOutcome.BattleWon or RoomOutcome.PlayerDefeated or RoomOutcome.Stalemate;
 
-        internal static string Describe(RoomOutcome outcome, int turns, int currentHp, int forecastHp)
+        internal static string Describe(RoomOutcome outcome, int turns, int currentHp, int forecastHp,
+            BattleTurnState? forecast = null)
         {
             int loss = Math.Max(0, currentHp - forecastHp);
             if (outcome == RoomOutcome.BattleWon && forecastHp <= 0)
                 return "终局存疑 · 薪火 " + currentHp + " → " + forecastHp +
                     " 血\n该终局薪火已耗尽，未按胜利处理";
             if (!IsTerminal(outcome))
+            {
+                var bosses = forecast?.Spawn.Train.Rooms.SelectMany(r => r.Units)
+                    .Where(u => u.Team == CombatTeam.Enemy && u.IsBoss == true && u.Health > 0).ToArray();
+                if (bosses is { Length: > 0 })
+                    return "部分方案 · 仅预测 " + turns + " 回合\n窗口末预计薪火 " + forecastHp +
+                        " 血 · " + (bosses.Length == 1 ? "Boss 剩 " + bosses[0].Health + " 血" : "仍有存活的 Boss") +
+                        "\nBoss 战未结束，整场战损尚未确定";
                 return "部分方案 · 仅预测 " + turns + " 回合\n窗口末预计薪火 " + forecastHp +
                     " 血 · 窗口内预计损失 " + loss + "\n整场战损尚未确定";
+            }
             string result = outcome == RoomOutcome.BattleWon ? "整场预计获胜" :
                 outcome == RoomOutcome.PlayerDefeated ? "整场预计战败" : "预计僵持";
             return result + " · 薪火 " + currentHp + " → " + forecastHp + " 血 · 后续预计损失 " + loss;

@@ -817,6 +817,9 @@ namespace MonsterTrain2Poju.Model
             TryRepairPendingAnchors();
 
             var frontier = new List<Node> { root };
+            // All workers must cross forced EndTurns before partitioning the
+            // first genuine choice. Otherwise only worker zero sees the draw.
+            bool partitionPending = beamPartitionStride > 1;
             if (!Stop())
             {
                 seen.Add("0|" + stateKey(source));
@@ -832,11 +835,13 @@ namespace MonsterTrain2Poju.Model
                     if (!CanExpand(node)) continue;
                     nodes++;
                     beamNodes++;
+                    bool partitionHere = partitionPending;
                     if (node.Actions < options.MaxActionsPerTurn)
                     {
                         BattleActionEnumeration actions = workspace.Enumerate(node.State, shouldStop: StopTransitions);
                         foreach (UnsupportedActionAttempt attempt in actions.UnsupportedAttempts) Unsupported(attempt);
-                        bool splitRoot = beamPartitionStride > 1 && node.Steps.Count == 0;
+                        bool splitRoot = partitionPending && actions.SupportedCandidates.Count > 0;
+                        if (splitRoot) partitionPending = false;
                         int candidateIndex = 0;
                         var children = new List<(Node Child, string? Key)>();
                         foreach (SupportedActionCandidate candidate in actions.SupportedCandidates)
@@ -878,9 +883,18 @@ namespace MonsterTrain2Poju.Model
                     }
                     else actionLimit = true;
                     if (StopTransitions()) break;
-                    if (beamPartitionStride <= 1 || node.Steps.Count > 0 || beamPartitionIndex == 0)
-                        foreach (BattleEndTurnCandidate end in EndTurns(node.State))
+                    if (!partitionHere || partitionPending || beamPartitionIndex == 0)
+                    {
+                        var endings = EndTurns(node.State);
+                        bool splitEndings = partitionPending && endings.Count > 1;
+                        if (splitEndings) partitionPending = false;
+                        for (int i = 0; i < endings.Count; i++)
+                        {
+                            if (splitEndings && i % beamPartitionStride != beamPartitionIndex) continue;
+                            var end = endings[i];
                             Add(Child(node, end.Result.State!, end.Result.Outcome, end.Step));
+                        }
+                    }
                 }
                 next = next.OrderBy(node => node.Score).ThenBy(node => node.PositionCost)
                     .ThenByDescending(node => node.Turns).ThenBy(node => node.Steps.Count).ToList();

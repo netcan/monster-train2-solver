@@ -1,5 +1,11 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
+if (args.Length == 2 && args[0] == "--forced-turn-search")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    ForcedTurnSearchChecks.Run(fixture.RootElement);
+    return;
+}
 if (args.Length == 2 && args[0] == "--lower-ember-moon")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);
