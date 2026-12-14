@@ -15,7 +15,7 @@ namespace MonsterTrain2Poju.Model
 
         internal static SupportedActionCandidate? Choose(BattleTurnState source,
             out IReadOnlyList<UnsupportedActionAttempt> unsupported, int preferredDeploymentRoom, BattleSearchWorkspace? workspace,
-            Func<bool>? shouldStop = null, bool prioritizeChampion = true)
+            Func<bool>? shouldStop = null, bool prioritizeChampion = true, Random? exploration = null)
         {
             var omitted = new List<UnsupportedActionAttempt>(); unsupported = omitted;
             CombatContext? context = source.Spawn.Train.Context;
@@ -29,7 +29,7 @@ namespace MonsterTrain2Poju.Model
                 room.Units.Any(unit => unit.Modifiers?.IsChampion == true && unit.Health > 0 && unit.Ability?.HasAbility == true));
             // A free reform can supply a host that benefits from extra burnout.
             // Keep the alternate seed's hand-first ordering for draw/RNG diversity.
-            if (prioritizeChampion && source.PlayRules.Cards.Any(rule => AddsBurnout(rule.Equipment) &&
+            if ((source.Spawn.Turn > 0 && exploration?.Next(4) == 0) || prioritizeChampion && source.PlayRules.Cards.Any(rule => AddsBurnout(rule.Equipment) &&
                 context.Cards.Hand.Any(token => token.DataId == rule.DataId)))
             {
                 foreach (var actor in source.Spawn.Train.Rooms.SelectMany(room => room.Units))
@@ -44,6 +44,11 @@ namespace MonsterTrain2Poju.Model
                     if (reform != null) return reform;
                 }
             }
+            // Sample once per decision, never inside a comparison or a legality check.
+            bool opening = source.Spawn.Turn == 0;
+            int supportRoom = Math.Max(0, preferredDeploymentRoom - 1);
+            int summonRoom = opening ? preferredDeploymentRoom : exploration?.Next(3) ?? preferredDeploymentRoom;
+            bool conservative = exploration?.NextDouble() < .3;
             var choices = context.Cards.Hand.Select(token =>
             {
                 CardPlayRule? rule = source.PlayRules.Cards.FirstOrDefault(item => item.DataId == token.DataId);
@@ -54,7 +59,19 @@ namespace MonsterTrain2Poju.Model
                 return (token, rule, positiveXBonus);
             }).Where(item => item.rule != null && !TowerDebuff(item.rule) &&
                 !(item.rule.CostType == "ConsumeRemainingEnergy" && source.Energy == 0 && !item.positiveXBonus))
-                .OrderByDescending(item => Priority(item.rule!, prioritizeChampion));
+                .OrderByDescending(item => CardPriority(item.rule!));
+
+            double CardPriority(CardPlayRule rule)
+            {
+                double baseline = Priority(rule, prioritizeChampion);
+                if (exploration == null) return baseline;
+                // Try expensive equipment before smaller plays spend its energy.
+                if (rule.CardType == "Equipment" && rule.Cost >= 3) return 2000;
+                if (rule.Equipment?.Upgrades.Any(u => u.Statuses.Any(s => s.Id == "equalizer")) == true) return 1800;
+                if (rule.CardType == "TrainRoomAttachment" && rule.Cost <= 1) return opening ? 800 : 1500;
+                return baseline + (opening ? 0 : exploration.Next(350));
+            }
+
             foreach (var choice in choices)
             {
                 if (StopRequested()) return ChooseAbility(cachedAbilities);
@@ -269,7 +286,17 @@ namespace MonsterTrain2Poju.Model
                     bool sacrificeFront = rule.SpawnUnit.Triggers.Any(trigger => trigger.Kind == "OnDeath") &&
                         (rule.SpawnUnit.Subtypes.Contains("SubtypesData_Tomb") || (rule.SpawnUnit.Attack <= 0 && rule.SpawnUnit.Health <= 5)) &&
                         room.Units.Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && unit.Health > 0);
-                    return -100 * Math.Abs(action.RoomIndex - preferredDeploymentRoom) + (tank || sacrificeFront ? -action.PlayerPosition : action.PlayerPosition);
+                    int preferred = summonRoom;
+                    if (exploration != null)
+                    {
+                        // Intercept waves early with sweep, and spread durable blockers across floors.
+                        if (rule.SpawnUnit.Status("sweep") != null || rule.SpawnUnit.Status("ambush") != null)
+                            preferred = opening ? 0 : supportRoom;
+                        if (opening && rule.SpawnUnit.Modifiers?.IsChampion != true &&
+                            rule.SpawnUnit.Attacks == 1 && rule.SpawnUnit.Health >= 30) preferred = supportRoom;
+                    }
+                    bool front = tank || sacrificeFront || (!opening && conservative);
+                    return -100 * Math.Abs(action.RoomIndex - preferred) + (front ? -action.PlayerPosition : action.PlayerPosition);
                 }
                 CombatUnit? target = room.Units.FirstOrDefault(unit => unit.Id == action.TargetUnitId);
                 if (target == null) return BattleHeuristicPolicy.RoomPreCombatDamageValue(source, action, rule) ?? BattleHeuristicPolicy.RoomDamageValue(source, action, rule) ??
@@ -292,7 +319,7 @@ namespace MonsterTrain2Poju.Model
                     (target.IsBoss == true ? 10000 : 0) + target.Health + target.Attack * 3;
                 if (target.Team != CombatTeam.Player || target.IsPyre) return UnwantedTargetRank;
                 if (BattleHeuristicPolicy.RedundantEndlessUpgrade(source, action, rule, target)) return UnwantedTargetRank;
-                if (rule.Equipment != null)
+                if (rule.Equipment != null || exploration != null && rule.CardType == "Equipment")
                 {
                     // Preserve permanent carries for later waves and reform activations.
                     // Burnout equipment can extend a reformed unit instead.
@@ -302,6 +329,21 @@ namespace MonsterTrain2Poju.Model
                         (target.Modifiers?.IsChampion == true || target.Attacks > 1 || target.EquipmentCards?.Count > 0))
                         return UnwantedTargetRank;
                     double value = EquipmentValue(room, target, action.CardInstanceId);
+                    if (exploration != null && equipment != null)
+                    {
+                        foreach (var modifier in equipment.Upgrades)
+                        foreach (var status in modifier.Statuses)
+                        {
+                            if (status.Id == "equalizer")
+                                value += target.MaxHealth * target.Attacks + (target.Modifiers?.IsChampion == true ? 200 : 0);
+                            if (status.Id == "fixedattack" && status.Stacks <= target.Attack) return UnwantedTargetRank;
+                        }
+                        if (AddsBurnout(equipment))
+                        {
+                            if (conservative) return UnwantedTargetRank;
+                            if (target.Status("sweep") != null) value += 250;
+                        }
+                    }
                     IReadOnlyList<int> equipped = target.EquipmentCards ?? Array.Empty<int>();
                     int replaced = Math.Max(0, equipped.Count - (target.Modifiers?.EquipmentLimit ?? 1) + 1);
                     foreach (int cardId in equipped.Take(replaced)) value -= EquipmentValue(room, target, cardId);

@@ -160,7 +160,7 @@ namespace MonsterTrain2Poju.Model
             int beamPartitionIndex = 0, int beamPartitionStride = 1, bool skipPrimarySeed = false,
             Action<BattlePlanResult>? onWinningIncumbent = null,
             bool allowSuffixRepair = true, Func<string, bool>? claimSuffixRepair = null,
-            Func<int>? sharedBestWinPyre = null, Action<int>? reportWinPyre = null)
+            Func<int>? sharedBestWinPyre = null, Action<int>? reportWinPyre = null, int? explorationRoom = null)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (stateKey == null) throw new ArgumentNullException(nameof(stateKey));
@@ -452,7 +452,7 @@ namespace MonsterTrain2Poju.Model
                 }
             }
 
-            Node TacticalRollout(Node current, int room, bool prioritizeChampion = true)
+            Node TacticalRollout(Node current, int room, bool prioritizeChampion = true, Random? exploration = null)
             {
                 List<Node>? trail = canSuffixRepair ? new List<Node>() : null;
                 if (trail != null && !Terminal(current) && current.Actions == 0 && current.Turns > 0)
@@ -463,8 +463,12 @@ namespace MonsterTrain2Poju.Model
                     SupportedActionCandidate? chosen = null;
                     if (current.Actions < options.MaxActionsPerTurn)
                     {
-                        chosen = workspace.Choose(current.State, out IReadOnlyList<UnsupportedActionAttempt> omitted,
-                            room, StopTransitions, prioritizeChampion);
+                        // Sampled choices cannot use the deterministic policy cache. The
+                        // transition cache remains valid for the selected actions.
+                        chosen = exploration == null
+                            ? workspace.Choose(current.State, out var omitted, room, StopTransitions, prioritizeChampion)
+                            : BattleTacticalPolicy.Choose(current.State, out omitted, room, workspace,
+                                StopTransitions, prioritizeChampion, exploration);
                         foreach (UnsupportedActionAttempt attempt in omitted) Unsupported(attempt);
                     }
                     else actionLimit = true;
@@ -478,7 +482,7 @@ namespace MonsterTrain2Poju.Model
                         current = Child(current, ended.Result.State!, ended.Result.Outcome, ended.Step);
                         if (trail != null && !Terminal(current)) trail.Add(current);
                     }
-                    if (current.Turns == 0) seedStates.Add(current.Turns + "|" + stateKey(current.State));
+                    if (exploration == null && current.Turns == 0) seedStates.Add(current.Turns + "|" + stateKey(current.State));
                     Consider(current);
                 }
                 if (trail != null) RecordRolloutAnchors(trail, current);
@@ -541,6 +545,20 @@ namespace MonsterTrain2Poju.Model
                 if (tacticalTrail != null) RecordRolloutAnchors(tacticalTrail, tactical);
                 // A winning seed remains an incumbent; use the remaining budget
                 // to seek a win that preserves more Pyre health.
+            }
+
+            // Explore different spending, placement and ability choices across entire
+            // battles. Each worker takes a disjoint subsequence of policy seeds.
+            if (explorationRoom.HasValue && options.MaxNodes >= 512 && !Stop() && BestWinPyre() == 0)
+            {
+                int limit = nodes + options.MaxNodes / 3;
+                for (int seed = beamPartitionIndex; nodes < limit && !Stop() && BestWinPyre() == 0;
+                    seed += beamPartitionStride)
+                {
+                    int before = nodes;
+                    TacticalRollout(root, explorationRoom.Value, exploration: new Random(seed));
+                    if (nodes == before) break;
+                }
             }
 
             SupportedActionCandidate? BossTargetAlternate(SupportedActionCandidate chosen)

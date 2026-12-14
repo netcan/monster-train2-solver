@@ -149,7 +149,6 @@ namespace MonsterTrain2Poju.PlannerWorker
             CachedAdvice[] snapshot;
             lock (cacheGate)
             {
-                CachedAdvice? keyOnlyHit = null;
                 for (int i = adviceCache.Count - 1; i >= 0; i--)
                 {
                     CachedAdvice hit = adviceCache[i];
@@ -159,11 +158,10 @@ namespace MonsterTrain2Poju.PlannerWorker
                     if (stepsMatch && scoreMatch)
                         return new BattleAdvice(hit.Root, hit.RootKey, hit.Plan,
                             TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0, hit.Continuation);
-                    keyOnlyHit ??= hit;
                 }
-                if (keyOnlyHit != null)
-                    return new BattleAdvice(keyOnlyHit.Root, keyOnlyHit.RootKey, keyOnlyHit.Plan,
-                        TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0, keyOnlyHit.Continuation);
+                // A fresh search at this root can lose to a retained suffix.
+                // Never substitute its plan for the one Unity actually displayed.
+                // Look for a shifted proof, then allow local verification on a miss.
                 snapshot = adviceCache.ToArray();
             }
 

@@ -126,6 +126,15 @@ internal static class DotNetWorkerChecks
         Require(missResult.Status == DaemonReuseStatus.Miss && daemon.WorkerPid == workerPid1,
             $"Expected DaemonReuseStatus.Miss for diverged state, got {missResult.Status} pid={daemon.WorkerPid}/{workerPid1}");
 
+        // A background search may cache another plan at the retained root.
+        // A different length must fall back to verifying the caller's own plan.
+        var mismatched = new BattleAdvice(latestAdvice.Root, latestAdvice.RootKey, advice.Plan,
+            TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0, advice.Continuation);
+        var unrelated = daemon.TryReuse(mismatched, new[] { new SelectionAdviceReuse.Observation(divergedState) },
+            divergedState, Key(divergedState), CancellationToken.None);
+        Require(unrelated.Status == DaemonReuseStatus.Unavailable,
+            $"Worker used an unrelated cached plan at the same root: {unrelated.Status}");
+
         var fakeCandidate = new BattleAdvice(latestAdvice.Root, "UNKNOWN-CACHE-KEY-0000", latestAdvice.Plan,
             TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero, 0, latestAdvice.Continuation);
         DaemonReuseResult cacheMissResult = daemon.TryReuse(fakeCandidate,

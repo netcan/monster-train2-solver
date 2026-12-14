@@ -1,5 +1,26 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
+if (args.Length >= 2 && args[0] == "--discover-battle-wins")
+{
+    foreach (string path in args.Skip(1))
+    {
+        using var fixture = ModelJson.ReadFixture(path);
+        // Deliberately load only the initial observation, never recorded actions or successors.
+        var discoveryRoot = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+        using var keys = new BattleStateKeys();
+        string initial = keys.Key(discoveryRoot);
+        var options = new BattlePlannerOptions(12288, 3, 8, timeLimit: TimeSpan.FromSeconds(30),
+            allowShorterHorizon: true, searchToBattleEnd: true, stopAtBestPyreHealth: true);
+        var plan = ParallelBattlePlanner.Plan(discoveryRoot, options, maxWorkers: 6);
+        var replay = BattlePlannerChecks.Replay(discoveryRoot, plan.Steps, out var outcome);
+        int hp = replay.Spawn.Train.Rooms.SelectMany(r => r.Units).FirstOrDefault(u => u.IsPyre)?.Health ?? 0;
+        Console.WriteLine($"DISCOVERY {Path.GetFileName(path)} {outcome} pyre={hp} steps={plan.Steps.Count} nodes={plan.ExpandedNodes}");
+        if (outcome != RoomOutcome.BattleWon || plan.Outcome != outcome || plan.UsedShorterHorizon ||
+            plan.ExpandedNodes > options.MaxNodes || keys.Key(replay) != keys.Key(plan.State) || keys.Key(discoveryRoot) != initial)
+            throw new InvalidOperationException($"Failed to discover and replay a complete victory from {path}.");
+    }
+    return;
+}
 if (args.Length == 2 && args[0] == "--corrupter-trial-rank-ten-only")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

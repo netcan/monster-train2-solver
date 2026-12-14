@@ -228,7 +228,8 @@ namespace MonsterTrain2Poju.Model
                         allowSuffixRepair: true,
                         claimSuffixRepair: count > 1 ? ClaimRepair : null,
                         sharedBestWinPyre: count > 1 ? GetBestWinPyre : null,
-                        reportWinPyre: count > 1 ? ReportWinPyre : null);
+                        reportWinPyre: count > 1 ? ReportWinPyre : null,
+                        explorationRoom: openingDeployment && count >= 3 ? options.PreferredDeploymentRoom : (int?)null);
                 }
                 catch (Exception error) { errors[index] = error; }
                 finally { thread.Priority = priority; }
