@@ -9,6 +9,8 @@ try {
         dotnet build src/ModelChecks/ModelChecks.csproj -c Release --no-restore -p:WarningLevel=0 -v:q
         if ($LASTEXITCODE -ne 0) { throw 'Advice check build failed.' }
     }
+    dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --titanskin-moon tests/fixtures/advisor/moon/titanskin-floor-transition.mt2f
+    if ($LASTEXITCODE -ne 0) { throw 'Titanskin moon refresh failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --savagery-birth tests/fixtures/bosses/true-final/savagery-relic-birth.mt2f
     if ($LASTEXITCODE -ne 0) { throw 'True final boss relic birth failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --partial-turn-refresh tests/fixtures/advisor/continuations/upgraded-ability-preview.mt2f

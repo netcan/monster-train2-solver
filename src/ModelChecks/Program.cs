@@ -1,5 +1,29 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
+if (args.Length == 2 && args[0] == "--titanskin-moon")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var start = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    using var stateKeys = new BattleStateKeys();
+    var initialKey = stateKeys.Key(start);
+    var first = BattleTurnModel.EndTurn(start);
+    var second = BattleTurnModel.EndTurn(first.State ?? throw new InvalidOperationException(first.UnsupportedReason));
+    var enemies = (second.State ?? throw new InvalidOperationException(second.UnsupportedReason))
+        .Spawn.Train.Rooms.SelectMany(r => r.Units).Where(u => u.Team == CombatTeam.Enemy).ToArray();
+    if (enemies.Count(u => u.Status("titanskin")?.Stacks == 1) != 3 ||
+        enemies.Single(u => u.AssetKey == "TreasureBagLvl1Gold").Status("titanskin") != null)
+        throw new InvalidOperationException("Moon refresh changed trial status or treasure exclusion.");
+    var result = BattlePlanner.Plan(start, stateKeys.Key, new BattlePlannerOptions(128, 3, 8,
+        timeLimit: TimeSpan.FromSeconds(30), useTacticalSeed: true, searchToBattleEnd: true,
+        allowShorterHorizon: true, stopAtBestPyreHealth: true));
+    if (result.Outcome != RoomOutcome.BattleWon || result.UsedShorterHorizon ||
+        result.State.Spawn.Train.Rooms.SelectMany(r => r.Units).Single(u => u.IsPyre).Health != 35)
+        throw new InvalidOperationException("Expected a zero-loss win with Titanskin and floor transition damage.");
+    BattleAdviceSession.Verify(start, result);
+    if (stateKeys.Key(start) != initialKey) throw new InvalidOperationException("Changed deployment root.");
+    Console.WriteLine($"TITANSKIN-MOON PASS steps={result.Steps.Count} pyre=35");
+    return;
+}
 if (args.Length == 2 && args[0] == "--savagery-birth")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

@@ -153,10 +153,15 @@ namespace MonsterTrain2Poju.Model
             if (relic.DataId == "07bdefdb-03b8-4159-b74b-be85f68c4c56" && relic.AssetKey == "ApplyUnitUpgradeWhenRich" &&
                 relic.DisallowedInPlacementPhase == false &&
                 relic.EffectTypes.SequenceEqual(new[] { "RelicEffectModifyTrialGoldRewards" })) return true;
-            // StealthWaxers handles its tracked condition on character birth.
-            if (relic is { DataId: "22f5ff29-69be-4043-9fe1-245392ea3c95", AssetKey: "StealthWaxers" } &&
-                relic.EffectTypes is [RelicModel.AddStatusOnSpawn])
+            // Character birth and floor movement are dispatched separately.
+            // Neither occurs while refreshing the moon traits of a held card.
+            if (relic.EffectTypes is [RelicModel.AddStatusOnSpawn] &&
+                (relic is { DataId: "22f5ff29-69be-4043-9fe1-245392ea3c95", AssetKey: "StealthWaxers" } ||
+                 relic.SpawnStatuses is [{ TargetEnemy: true, TargetPlayer: false, Conditions.Count: 0,
+                     Statuses: [{ Id: "titanskin", Stacks: > 0 }] }]))
                 return RelicSpawnStatusModel.Validate(relic) == null;
+            if (relic.EffectTypes is [RelicModel.DamageEnemyOnAscend, RelicModel.DamageEnemyOnDescend])
+                return RelicFloorTransitionDamageModel.Validate(relic) == null;
             // Sealed RelicEffectAddTrigger only installs character callbacks in
             // OnCharacterAdded. Refreshing a spell's moon upgrade neither adds
             // characters nor invokes those callbacks; retain ordered payload
