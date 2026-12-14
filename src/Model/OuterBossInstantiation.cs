@@ -94,6 +94,10 @@ namespace MonsterTrain2Poju.Model
             bool infestedBirth = battle is { MoonPhase: "Full", MoonPhaseTrackingActive: false } &&
                 OuterBossDefinitions.IsLifemotherInfestedBirth(actor.Unit, boss, train.Context);
             int moon = train.Context?.QueryFrame?.MoonPhase ?? 0;
+            bool pyreFullMoon = moon == 2 && battle.MoonPhase == "Full" &&
+                OuterBossDefinitions.IsArkionPyre(actor.Unit.AssetKey) &&
+                actor.Unit is { BaseAttack: 4, Attack: 4, Health: 425, MaxHealth: 425,
+                    MoonPhaseMask: 4, Triggers: [{ Kind: "PostCombat" }] };
             bool siphonTrialNewMoon = moon == 1 && battle.MoonPhase == "New" &&
                 actor.Unit is { AssetKey: "Boss_Level3_Arkion_SiphonRage", MoonPhaseMask: 4,
                     BaseAttack: 7, Attack: 7, Health: 425, MaxHealth: 425 } &&
@@ -121,7 +125,7 @@ namespace MonsterTrain2Poju.Model
                     actor.Unit is { AssetKey: "Boss_Level8_Fragile", BaseAttack: 30, Attack: 30, Health: 3000, MaxHealth: 3000 } ||
                     actor.Unit is { AssetKey: "Boss_Level3_Fleshweaver_MoreMass", BaseAttack: 6, Attack: 22, Health: 600, MaxHealth: 600 });
             bool calibratedMoon = battle.MoonPhaseTrackingActive == true &&
-                (siphonTrialNewMoon || unrulyNewMoon || sniperNewMoon || dutifulFullMoon || fullMoon ||
+                (pyreFullMoon || siphonTrialNewMoon || unrulyNewMoon || sniperNewMoon || dutifulFullMoon || fullMoon ||
                     (calibratedIndulgent || trampleIndulgent) && moon == 1 && actor.Unit.MoonPhaseMask == 4 && battle.MoonPhase == "New") &&
                 !actor.Unit.Triggers.Any(trigger => trigger.Kind is "OnMoonLit" or "OnMoonlitLost" or
                     "OnMoonShade" or "OnMoonshadeLost" or "OnMoonPhaseShift");

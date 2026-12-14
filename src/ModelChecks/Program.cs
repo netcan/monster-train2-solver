@@ -1,5 +1,28 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
+if (args.Length == 2 && args[0] == "--arkion-pyre-moon-trial")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var start = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    using var stateKeys = new BattleStateKeys();
+    var initialKey = stateKeys.Key(start);
+    var first = BattleTurnModel.EndTurn(start);
+    var born = first.State ?? throw new InvalidOperationException(first.UnsupportedReason);
+    var arkion = born.Spawn.Train.Rooms.SelectMany(r => r.Units)
+        .Single(u => OuterBossDefinitions.IsArkionPyre(u.AssetKey));
+    if (start.MoonPhase != "New" || born.MoonPhase != "Full" ||
+        arkion is not { Attack: 9, Health: 825, MoonPhaseMask: 6 } || arkion.Status("multistrike")?.Stacks != 1)
+        throw new InvalidOperationException("Wrong Arkion birth phase, Covenant stats or attack trial.");
+    var result = BattlePlanner.Plan(start, stateKeys.Key, new BattlePlannerOptions(128, 3, 8,
+        timeLimit: TimeSpan.FromSeconds(60), useTacticalSeed: true, searchToBattleEnd: true,
+        allowShorterHorizon: true, stopAtBestPyreHealth: true));
+    if (result.Outcome != RoomOutcome.BattleWon || result.UsedShorterHorizon)
+        throw new InvalidOperationException("Expected a complete Arkion trial win.");
+    BattleAdviceSession.Verify(start, result);
+    if (stateKeys.Key(start) != initialKey) throw new InvalidOperationException("Changed deployment root.");
+    Console.WriteLine($"ARKION-PYRE-MOON PASS steps={result.Steps.Count}");
+    return;
+}
 if (args.Length == 2 && args[0] == "--titanskin-moon")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

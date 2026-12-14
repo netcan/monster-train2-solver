@@ -128,6 +128,8 @@ namespace MonsterTrain2Poju.Model
         private static bool IndependentRelic(CombatRelicState relic)
         {
             if (relic.IsCovenant != false) return false;
+            // Arkion's trial adds attack at character birth, not on CardUpdated.
+            if (ArkionAttackTrial.IsOwner(relic)) return ArkionAttackTrial.Validate(relic) == null;
             if (RelicStatusStackModel.IsCalibratedBurnoutLossRelic(relic)) return true;
             if (RelicAscensionHealModel.IsOwner(relic)) return true;
             if (RelicSkullCollectorsModel.IsOriginal(relic)) return true;
