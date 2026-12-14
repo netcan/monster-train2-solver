@@ -1,5 +1,25 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
+if (args.Length == 2 && args[0] == "--lower-ember-moon")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var start = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    using var stateKeys = new BattleStateKeys();
+    var initialKey = stateKeys.Key(start);
+    var state = start;
+    for (int turn = 1; turn <= 5; turn++)
+    {
+        var next = BattleTurnModel.EndTurn(state);
+        state = next.State ?? throw new InvalidOperationException(next.UnsupportedReason);
+        if (state.Spawn.Turn != turn || state.Energy != 2 ||
+            state.MoonPhase != (turn % 2 == 1 ? "Full" : "New") ||
+            state.Spawn.Train.Context!.RoomCapacities!.Count(r => !r.IsPyre && r.PlayerMaximum == 7) != 3)
+            throw new InvalidOperationException($"Unexpected moon, energy or capacity on turn {turn}.");
+    }
+    if (stateKeys.Key(start) != initialKey) throw new InvalidOperationException("Changed deployment root.");
+    Console.WriteLine("LOWER-EMBER-MOON PASS turns=5 energy=2 capacity=7");
+    return;
+}
 if (args.Length == 2 && args[0] == "--arkion-pyre-moon-trial")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

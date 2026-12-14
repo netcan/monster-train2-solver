@@ -186,6 +186,15 @@ namespace MonsterTrain2Poju.Model
             // for played cards. Trait refresh must preserve their captured list.
             if (relic.DataId == RelicCardTypeSequenceModel.DataId && relic.ResourceEffects?.Count == 1)
                 return RelicCardTypeSequenceModel.Validate(relic, relic.ResourceEffects[0]) == null;
+            // Fixed turn energy and capacity rewards do not receive CardUpdated.
+            // Preserve the indexed values already captured by the resource model.
+            if (relic.DisallowedInPlacementPhase == false &&
+                relic.EffectTypes is [RelicResourceModel.Energy] or
+                    [RelicResourceModel.FloorCapacity, RelicResourceModel.PyreHealth, RelicResourceModel.PyreAttack] &&
+                relic.ResourceEffects?.Count == relic.EffectTypes.Count &&
+                RelicResourceModel.Validate(relic) == null &&
+                relic.ResourceEffects.All(effect => effect.Conditions.Count == 0 && !effect.CanApplyInPreviewMode &&
+                    effect.RequiredMutatorId == null && effect.ParamInt2 == 0 && effect.ParamMinInt == 0)) return true;
             // The original boss reward only changes turn/deployment energy and
             // indexed Pyre stats. None of its four native interfaces receives
             // moon changes or CardUpdated; acquisition is already settled.

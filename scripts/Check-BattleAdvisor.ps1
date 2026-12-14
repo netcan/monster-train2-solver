@@ -9,6 +9,8 @@ try {
         dotnet build src/ModelChecks/ModelChecks.csproj -c Release --no-restore -p:WarningLevel=0 -v:q
         if ($LASTEXITCODE -ne 0) { throw 'Advice check build failed.' }
     }
+    dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --lower-ember-moon tests/fixtures/advisor/moon/lower-ember-capacity.mt2f
+    if ($LASTEXITCODE -ne 0) { throw 'Lower Ember moon refresh failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --arkion-pyre-moon-trial tests/fixtures/bosses/arkion/pyre-moon-trial.mt2f
     if ($LASTEXITCODE -ne 0) { throw 'Arkion moon trial failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --titanskin-moon tests/fixtures/advisor/moon/titanskin-floor-transition.mt2f
