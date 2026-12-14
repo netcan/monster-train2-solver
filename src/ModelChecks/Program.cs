@@ -1,5 +1,11 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
+if (args.Length == 2 && args[0] == "--upgraded-ability-preview")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    AbilityCacheContinuationChecks.Upgraded(fixture.RootElement);
+    return;
+}
 if (args.Length >= 2 && args[0] == "--discover-battle-wins")
 {
     foreach (string path in args.Skip(1))

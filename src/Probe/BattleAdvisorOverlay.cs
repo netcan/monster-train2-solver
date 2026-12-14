@@ -654,6 +654,15 @@ namespace MonsterTrain2Poju.Probe
             if (observed && !observation.Equals(currentObservation) && !selectionPending)
             {
                 if (observation.SameGameplay(currentObservation)) { MarkSelection(); if (browseOnly) RecordSelection(); }
+                else if (observation.OnlyAbilityCacheGrew(currentObservation))
+                {
+                    // A tooltip may allocate an upgraded skill before deployment.
+                    // Capture and verify the full change without first cancelling the search.
+                    observationRevision++;
+                    browseOnly = false;
+                    selectionPending = captureNeeded = true;
+                    selectionReadyAt = Time.realtimeSinceStartup + .12f;
+                }
                 else InvalidateState(true, "observed-gameplay-change");
             }
             observation = currentObservation; observed = true;

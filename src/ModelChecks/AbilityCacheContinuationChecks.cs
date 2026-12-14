@@ -80,6 +80,31 @@ internal static class AbilityCacheContinuationChecks
         }
         Console.WriteLine("ABILITY-CACHE-CONTINUATION PASS: exact native known-card allocation; five winning inputs replayed with one search; five strict guards; original40InputNativeWin=" + native.HasValue);
     }
+    internal static void Upgraded(FixtureValue fixture)
+    {
+        var before = fixture.GetProperty("Root").Deserialize<BattleTurnState>()!;
+        var actual = fixture.GetProperty("ActualRoot").Deserialize<BattleTurnState>()!;
+        var steps = fixture.GetProperty("Steps").Deserialize<BattleSearchStep[]>()!;
+        using var keys = new BattleStateKeys();
+        Require(keys.Key(before) != keys.Key(actual) &&
+            AbilityCacheAdviceReuse.TryWarm(before, actual, out var warmed) && keys.Key(warmed) == keys.Key(actual),
+            "Tooltip allocation must reproduce the entire native root.");
+        var final = BattlePlannerChecks.Replay(before, steps, out var outcome);
+        Require(outcome == RoomOutcome.BattleWon, "Missing initial win.");
+        var plan = new BattlePlanResult(final, outcome, steps, BattlePlanner.Evaluate(final, outcome),
+            steps.Count(step => step.IsEndTurn), 1, 0, 0, TimeSpan.Zero, false, false, false, false, true, [], null,
+            searchedToBattleEnd: true);
+        using var session = new BattleAdviceSession((_, _) => plan);
+        session.Observe(before, keys.Key(before)); Pump(session);
+        session.Observe(session.PrepareObservationAsync(actual).GetAwaiter().GetResult()); Pump(session);
+        Require(session.SearchCount == 1 && session.Current!.Plan.Steps.Count == steps.Length &&
+            session.Current.Plan.Outcome == RoomOutcome.BattleWon, "Tooltip triggered a second search.");
+        BattleAdviceSession.Verify(actual, session.Current!.Plan);
+        Require(!SelectionAdviceReuse.SameBattle(before, PreviewContinuationChecks.Copy(actual, energy: actual.Energy - 1)),
+            "Tooltip must not mask a real energy change.");
+        Console.WriteLine($"UPGRADED-ABILITY-PREVIEW PASS steps={steps.Length} searches={session.SearchCount}");
+    }
+
     private static void Pump(BattleAdviceSession session)
     {
         Require(SpinWait.SpinUntil(() => { session.Poll(); return session.Status != BattleAdviceStatus.Planning; }, 30000), "Cache worker did not finish.");

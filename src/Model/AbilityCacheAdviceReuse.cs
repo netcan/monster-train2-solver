@@ -18,6 +18,11 @@ namespace MonsterTrain2Poju.Model
                     before.AbilityCardCache[index].InstanceId != after.AbilityCardCache[index].InstanceId) return false;
             var definitions = source.PlayRules.Cards.Select(rule => rule.SpawnUnit?.Ability?.CardCreation)
                 .Concat(source.Spawn.Train.Rooms.SelectMany(room => room.Units).Select(unit => unit.Ability?.CardCreation))
+                // Before deployment a tooltip can expose an ability supplied by
+                // a card upgrade, even when the base spawn template has none.
+                .Concat((before.CardInstances ?? System.Array.Empty<CardInstanceState>())
+                    .SelectMany(card => card.Permanent.Upgrades.Concat(card.Temporary.Upgrades))
+                    .Select(upgrade => upgrade.AbilityUpgrade?.Definition?.CardCreation))
                 .Where(rule => rule != null).ToArray();
             CombatContext context = before;
             foreach (AbilityCardCacheEntry entry in after.AbilityCardCache.Skip(before.AbilityCardCache.Count))

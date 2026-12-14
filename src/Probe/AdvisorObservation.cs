@@ -28,6 +28,8 @@ namespace MonsterTrain2Poju.Probe
                 cards.GetPurgedPile().Count, cards.GetEatenPile().Count);
         }
 
+        internal bool OnlyAbilityCacheGrew(AdvisorObservation next) =>
+            next.abilityCards > abilityCards && room == next.room && values.Equals(next.values);
         internal bool SameGameplay(AdvisorObservation other) => abilityCards == other.abilityCards && values.Equals(other.values);
         public bool Equals(AdvisorObservation other) => room == other.room && SameGameplay(other);
         public override bool Equals(object? other) => other is AdvisorObservation stamp && Equals(stamp);
