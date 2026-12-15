@@ -2117,14 +2117,27 @@ namespace MonsterTrain2Poju.Model
                     }
                     if ((effect.Type == "FloorRearrange" || effect.Type == "AbilityTeleport") && pendingDeadRooms.Count > 0)
                         return UnsupportedTrain("Rearranging a floor with pending death positions is not modeled.");
+                    // Both healing and equipment can trigger damage and another unit's tower-wide retaliation.
+                    var borrowed = fullTrain && (effect.Type is "AttachEquipment" or "RemoveEquipment" ||
+                        effect.Type is "Heal" or "HealOverheal" && effect.Value >= 0) && TrainCombatModel.NeedsTowerTargets(targetRoom!)
+                        ? state.Rooms.Where(other => other.RoomIndex != targetRoom!.RoomIndex)
+                            .SelectMany(other => other.Units.Select(unit => (other.RoomIndex, Unit: unit))).ToArray() : null;
+                    void MergeRemoteUnits(RoomCombatResult result)
+                    {
+                        if (borrowed == null) return;
+                        foreach (var remote in borrowed)
+                            state = ReplaceExternalActor(state, remote.RoomIndex,
+                                result.RetainedUnits.Single(unit => unit.Id == remote.Unit.Id));
+                    }
                     if (effect.Type == "AttachEquipment" || effect.Type == "RemoveEquipment")
                     {
                         if (definitions == null) return UnsupportedTrain("Equipment requires play definitions.");
                         if (effect.Type == "AttachEquipment" && target.EquipmentCards?.Contains(sourceCardId) == true) continue;
                         RoomCombatResult equipment = RoomCombatModel.ApplyEquipment(targetRoom!, id, effect.Type == "AttachEquipment" ? sourceCardId : 0,
-                            definitions, effect.Type == "RemoveEquipment", deferAbilityCallbacks: true, refreshPyre: Refresh);
+                            definitions, effect.Type == "RemoveEquipment", deferAbilityCallbacks: true, refreshPyre: Refresh, externalTargets: borrowed);
                         if (!equipment.Supported) return UnsupportedTrain(equipment.UnsupportedReason!);
                         state = ReplaceRoom(state, equipment.State!); events.AddRange(equipment.Events); callbacks.AddRange(equipment.PendingCallbacks);
+                        MergeRemoteUnits(equipment);
                         if (equipment.Outcome == RoomOutcome.BattleWon || equipment.Outcome == RoomOutcome.PlayerDefeated) outcome = equipment.Outcome;
                         if (state.Context!.OtherPiles != null) piles = state.Context.OtherPiles.ToArray();
                         if (effect.Type == "AttachEquipment") DrainDeaths();
@@ -2191,9 +2204,10 @@ namespace MonsterTrain2Poju.Model
                         sourceHasDuality: selfUnitId > 0 && state.Rooms.SelectMany(room => room.Units)
                             .Any(unit => unit.Id == selfUnitId && unit.Status("duality")?.Stacks > 0), refreshPyre: Refresh,
                         externalActor: externalDamageActor, externalActorRoomIndex: damageActorRoom?.RoomIndex ?? -1,
-                        enqueueCharacterTrigger: externalDamageActor == null ? null : callbacks.Add);
+                        enqueueCharacterTrigger: externalDamageActor == null ? null : callbacks.Add, healTargets: borrowed);
                     if (!applied.Supported) return UnsupportedTrain(applied.UnsupportedReason!);
                     state = nativeApplied?.State ?? ReplaceRoom(state, applied.State!);
+                    MergeRemoteUnits(applied);
                     if (externalDamageActor != null)
                     {
                         CombatUnit? updatedActor = applied.RetainedUnits.FirstOrDefault(unit => unit.Id == externalDamageActor.Id);
@@ -2207,7 +2221,8 @@ namespace MonsterTrain2Poju.Model
                     }
                     foreach (CombatUnit unit in applied.RetainedUnits.Where(unit =>
                         externalDamageActor == null || unit.Id != externalDamageActor.Id))
-                        retained[unit.Id] = unit;
+                        if (borrowed?.Any(remote => remote.Unit.Id == unit.Id) != true || !ActorIsLive(unit))
+                            retained[unit.Id] = unit;
                     callbacks.AddRange(applied.PendingCallbacks);
                     foreach (var removed in priorDeaths)
                     {
@@ -3549,7 +3564,8 @@ namespace MonsterTrain2Poju.Model
             int sourceCardId, int? playerCapacity, int? enemyCapacity, bool deferSpawnerExhaustion = false, int? scaledDamage = null, int selfUnitId = 0,
             bool sourceHasDuality = false, Func<CombatContext, bool, RelicPyreAttackRefreshResult>? refreshPyre = null,
             CombatUnit? externalActor = null, int externalActorRoomIndex = -1,
-            Action<RoomCombatModel.QueuedCharacterTrigger>? enqueueCharacterTrigger = null)
+            Action<RoomCombatModel.QueuedCharacterTrigger>? enqueueCharacterTrigger = null,
+            IReadOnlyList<(int RoomIndex, CombatUnit Unit)>? healTargets = null)
         {
             if (effect.Type == "AddStatusPerMissingHp")
             {
@@ -3573,7 +3589,7 @@ namespace MonsterTrain2Poju.Model
                     deferSpawnerExhaustion, selfUnitId, refreshPyre: refreshPyre, externalActor: externalActor,
                     externalActorRoomIndex: externalActorRoomIndex, enqueueCharacterTrigger: enqueueCharacterTrigger)
                 : RoomCombatModel.ApplyCardDamage(state, target.Id, Math.Max(0, effect.Value), sourceCardId, deferSpawnerExhaustion, selfUnitId, refreshPyre: refreshPyre);
-            if (effect.Type == "Heal" || effect.Type == "HealOverheal") return effect.Value < 0 ? Unchanged(state) : RoomCombatModel.ApplyCardHeal(state, target.Id, effect.Value, refreshPyre: refreshPyre);
+            if (effect.Type == "Heal" || effect.Type == "HealOverheal") return effect.Value < 0 ? Unchanged(state) : RoomCombatModel.ApplyCardHeal(state, target.Id, effect.Value, refreshPyre: refreshPyre, externalTargets: healTargets);
             if (AttackChange(effect))
             {
                 DamageScalingResult buff = effect.Type == "BuffAttack"

@@ -1306,7 +1306,7 @@ namespace MonsterTrain2Poju.Model
 
         public static RoomCombatResult ApplyEquipment(RoomCombatState state, int targetId, int cardId, BattlePlayRules definitions, bool remove = false,
             bool deferAbilityCallbacks = false, bool deferCallbacks = false, Func<CombatContext, bool, RelicPyreAttackRefreshResult>? refreshPyre = null,
-            bool grafted = false)
+            bool grafted = false, IReadOnlyList<(int RoomIndex, CombatUnit Unit)>? externalTargets = null)
         {
             string? error = Validate(state);
             CombatUnit? target = state.Units.FirstOrDefault(unit => unit.Id == targetId);
@@ -1316,12 +1316,14 @@ namespace MonsterTrain2Poju.Model
                 return new RoomCombatResult(null, RoomOutcome.Unsupported, 0, new List<CombatEvent>(), "Repeated raw attachment of the same equipment object is not modeled.");
             var callbacks = new List<QueuedCharacterTrigger>();
             var result = new Engine(state, new List<CombatEvent>(), enqueueCharacterTrigger: remove || deferCallbacks ? callbacks.Add : (Action<QueuedCharacterTrigger>?)null,
-                resetPreviewTriggers: false, deferAbilityCallbacks: deferAbilityCallbacks, refreshPyre: refreshPyre).Equipment(targetId, cardId, definitions, remove, grafted);
-            return new RoomCombatResult(result.State, result.Outcome, result.Rounds, result.Events.ToList(), result.UnsupportedReason, callbacks);
+                resetPreviewTriggers: false, deferAbilityCallbacks: deferAbilityCallbacks, refreshPyre: refreshPyre,
+                externalTargets: externalTargets).Equipment(targetId, cardId, definitions, remove, grafted);
+            return new RoomCombatResult(result.State, result.Outcome, result.Rounds, result.Events.ToList(), result.UnsupportedReason,
+                callbacks, retainedUnits: externalTargets == null ? null : result.RetainedUnits);
         }
 
         public static RoomCombatResult ApplyCardHeal(RoomCombatState state, int targetId, int amount, Func<CombatContext, bool, RelicPyreAttackRefreshResult>? refreshPyre = null,
-            bool captureAllDispatches = false)
+            bool captureAllDispatches = false, IReadOnlyList<(int RoomIndex, CombatUnit Unit)>? externalTargets = null)
         {
             string? error = Validate(state, linkedHealthOnly: true, halfHealthLifecycle: true);
             CombatUnit? target = state.Units.FirstOrDefault(unit => unit.Id == targetId);
@@ -1331,7 +1333,7 @@ namespace MonsterTrain2Poju.Model
             // Card hover resets copied actors once; later healing retains callback flags.
             return new Engine(state, new List<CombatEvent>(),
                 resetPreviewTriggers: state.Context?.Enchantments?.TemporaryPreviewUnitIds == null,
-                refreshPyre: refreshPyre).TraceAllDispatches(captureAllDispatches).CardHeal(targetId, amount);
+                refreshPyre: refreshPyre, externalTargets: externalTargets).TraceAllDispatches(captureAllDispatches).CardHeal(targetId, amount);
         }
 
         internal static RoomCombatResult ApplyMaximumHealthLifecycle(RoomCombatState state, int targetId, int amount, bool debuff,

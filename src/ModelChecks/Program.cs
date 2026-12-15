@@ -1,6 +1,32 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
 using MonsterTrain2Poju.Fixtures;
+if (args.Length == 2 && args[0] == "--revenge-harvest-trial")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var opening = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    var first = BattleTurnModel.EndTurn(opening).State!;
+    var second = BattleTurnModel.EndTurn(first).State!;
+    var units = second.Spawn.Train.Rooms.SelectMany(room => room.Units);
+    var savage = units.Single(unit => unit.AssetKey == "Boss_Level6_AngelDuo_Savage_Variant3_RevengeAttack");
+    var entropic = units.Single(unit => unit.AssetKey == "Boss_Level6_AngelDuo_Entropic_Variant3_HarvestHealth");
+    if (savage.Health != 1687 || entropic.Attack != 16 ||
+        savage.Triggers.Single(t => t.Kind == "OnHit").Effects.Single().Value != 2 ||
+        entropic.Triggers.Single(t => t.Kind == "OnAnyHeroDeathOnFloor").Effects.Single().Value != 70)
+        throw new InvalidOperationException("Unexpected Angel Duo trial growth.");
+    var current = opening;
+    for (int i = 0; i < 80; i++)
+    {
+        var chosen = BattleTacticalPolicy.Choose(current, out var rejected);
+        if (rejected.Any(attempt => attempt.Reason.Contains("Tower trigger targeting")))
+            throw new InvalidOperationException("Missing remote targets during Angel Duo retaliation.");
+        var next = chosen?.Result.State ?? BattleTurnModel.EndTurn(current).State;
+        if (next == null || next.Spawn.Turn >= 10) break;
+        current = next;
+    }
+    Console.WriteLine("Revenge and Harvest trial passed.");
+    return;
+}
 if (args.Length == 2 && args[0] == "--opening-corruption-horde")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

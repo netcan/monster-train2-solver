@@ -1027,7 +1027,7 @@ namespace MonsterTrain2Poju.Model
             .SelectMany(room => room.Units.Where(unit => unit.Id != excludedUnitId)
                 .Select(unit => (room.RoomIndex, unit))).ToArray();
 
-        private static bool NeedsTowerTargets(RoomCombatState room) => room.Units.Any(NeedsTowerTargets);
+        internal static bool NeedsTowerTargets(RoomCombatState room) => room.Units.Any(NeedsTowerTargets);
 
         private static bool NeedsTowerTargets(CombatUnit unit) => unit.Triggers.SelectMany(trigger => trigger.Effects)
             .Any(effect => effect.Action?.Target is "Tower" or "FrontInAllRooms" || effect.UnitUpgrade?.Target == "Tower");

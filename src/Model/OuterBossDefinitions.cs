@@ -76,11 +76,14 @@ namespace MonsterTrain2Poju.Model
         {
             bool incant = unit.AssetKey == "Boss_Level6_AngelDuo_Entropic_Variant2_IncantHealth" && triggerKind == "CardSpellPlayed";
             bool slay = unit.AssetKey == "Boss_Level6_AngelDuo_Savage_Variant2_SlayAttack" && triggerKind == "OnKill";
-            if ((!incant && !slay) || unit.Team != CombatTeam.Enemy || unit.SpawnerCardId != 0 ||
-                AngelDuoTrialGrowthRules(context) is not { } additions)
+            bool harvest = unit.AssetKey == "Boss_Level6_AngelDuo_Entropic_Variant3_HarvestHealth" && triggerKind == "OnAnyHeroDeathOnFloor";
+            bool revenge = unit.AssetKey == "Boss_Level6_AngelDuo_Savage_Variant3_RevengeAttack" && triggerKind == "OnHit";
+            if ((!incant && !slay && !harvest && !revenge) || unit.Team != CombatTeam.Enemy || unit.SpawnerCardId != 0 ||
+                AngelDuoTrialGrowthRules(context, harvest || revenge) is not { } additions)
                 return false;
 
-            int index = incant ? 0 : 1;
+            bool health = incant || harvest;
+            int index = health ? 0 : 1;
             if (additions[index] is not {
                 SourcePlayer: false, SourceEnemy: true, SubtypeIsNone: true, SubtypeIsPyre: false,
                 NoCountModifiersAllowed: false, CharacterAssetKeys: [var character], Conditions.Count: 0,
@@ -91,11 +94,11 @@ namespace MonsterTrain2Poju.Model
             } || additions[index].EffectIndex != index || character != unit.AssetKey || trigger.Kind != triggerKind)
                 return false;
 
-            string type = incant ? "CardEffectBuffMaxHealth" : "CardEffectBuffDamage";
-            string actionType = incant ? "BuffHealth" : "BuffAttack";
-            string subtype = incant ? "SubtypesData_SavageAngel" : "SubtypesData_EntropicAngel";
-            string lifetime = incant ? "TemporaryUntilEndOfBattle" : "";
-            int value = incant ? 50 : 5;
+            string type = health ? "CardEffectBuffMaxHealth" : "CardEffectBuffDamage";
+            string actionType = health ? "BuffHealth" : "BuffAttack";
+            string subtype = health ? "SubtypesData_SavageAngel" : "SubtypesData_EntropicAngel";
+            string lifetime = health ? "TemporaryUntilEndOfBattle" : "";
+            int value = harvest ? 70 : revenge ? 2 : incant ? 50 : 5;
             bool Matches(CombatEffect candidate) => candidate.Type == type && candidate.Value == value &&
                 candidate.Action is {
                     Target: "Tower", Range: null, AllowEnemy: true, AllowPlayer: true, UseCardTraits: false,
@@ -111,12 +114,17 @@ namespace MonsterTrain2Poju.Model
             AngelDuoTrialGrowthRules(context) is [{ Triggers: [{ Effects: [var incant] }] }, _] &&
             CalibratedAngelDuoTrialGrowth(unit, context, "CardSpellPlayed", incant);
 
-        private static IReadOnlyList<RelicCharacterTriggers>? AngelDuoTrialGrowthRules(CombatContext? context) =>
-            context?.Relics?.Where(relic => relic.DataId == "6dd04165-0c8d-42b3-9215-405e39952466").ToArray() is [{
-                AssetKey: "Enemy_Boss_Level6_AngelDuo_SlayAttackIncantHealth_TitanTrial",
+        private static IReadOnlyList<RelicCharacterTriggers>? AngelDuoTrialGrowthRules(CombatContext? context, bool revengeHarvest = false)
+        {
+            string id = revengeHarvest ? "1d2d40fc-0677-47df-ad15-d083d7bbe659" : "6dd04165-0c8d-42b3-9215-405e39952466";
+            string asset = revengeHarvest ? "Enemy_Boss_Level6_AngelDuo_RevengeAttackHarvestHealth_TitanTrial"
+                : "Enemy_Boss_Level6_AngelDuo_SlayAttackIncantHealth_TitanTrial";
+            return context?.Relics?.Where(relic => relic.DataId == id).ToArray() is [{
+                AssetKey: var key,
                 IsCovenant: false, DisallowedInPlacementPhase: false,
                 EffectTypes: ["RelicEffectAddTrigger", "RelicEffectAddTrigger"], TriggerAdditions: { Count: 2 } additions }]
-                ? additions : null;
+                && key == asset ? additions : null;
+        }
 
         public static bool IsCael(string assetKey) => assetKey is "Boss_Level6_Cael_AtkHP" or
             "Boss_Level6_Cael_DamageShield" or "Boss_Level6_Cael_Lifesteal";
