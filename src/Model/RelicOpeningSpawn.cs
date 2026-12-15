@@ -19,22 +19,34 @@ namespace MonsterTrain2Poju.Model
         internal const string MinerId = "854f3636-2b50-45eb-80af-cef27a99d8d6";
         internal const string HordeDataId = "405b6d86-77fe-4943-94a6-3c4bdd48a27a";
         internal const string ForsakenId = "d40f719a-49b6-40ec-9550-787a839a4aa8";
+        internal const string HordeT2DataId = "3d34e290-785b-405a-ab46-66cee6dc2a10";
+        private const string CorruptionHordeId = "75e311da-0120-43d1-9ce9-7a34c73b4555";
+        private static bool CorruptionHorde(CombatUnit unit) => unit is
+            { AssetKey: "HordeT2_DeathAddsCorruption", Attack: 3, Health: 3, Size: 1,
+              Triggers: [{ Kind: "OnDeath", Effects: [{ Type: "CardEffectAddStatusEffect",
+                  Action: { Type: "AddStatus", Target: "FrontInRoom", AllowPlayer: true, AllowEnemy: false,
+                      Statuses: [{ Id: "corruption", Stacks: 3 }] } }] }] };
         internal const string SpikeRocksT2DataId = "ddd058f2-9398-4e62-9636-ceed1c0bb419";
         internal const string SpikyRockT2Id = "844535d7-b067-489d-8715-1c0aea2b43f8";
         internal static bool Test(int roomIndex, int roomCount) => roomIndex >= 0 && roomIndex < roomCount;
         internal static string? Validate(CombatRelicState owner, RelicResourceEffect effect)
         {
-            if (owner.DataId == HordeDataId && owner.AssetKey == "Enemy_SpawnHordeT1")
+            bool secondTier = owner.DataId == HordeT2DataId && owner.AssetKey == "Enemy_SpawnHordeT2";
+            if (secondTier || owner.DataId == HordeDataId && owner.AssetKey == "Enemy_SpawnHordeT1")
                 return owner.IsCovenant == false && owner.DisallowedInPlacementPhase == true &&
                     owner.EffectTypes.SequenceEqual(Enumerable.Repeat(Effect, 2)) && effect.EffectIndex >= 0 && effect.EffectIndex < 2 &&
                     effect.ParamInt == 2 - effect.EffectIndex && effect.ParamInt2 == 0 && effect.Amount == 0 &&
                     !effect.CanApplyInPreviewMode && effect.Conditions.Count == 0 && effect.RequiredMutatorId == null &&
                     effect.OpeningSpawn?.Team == "Heroes" && effect.OpeningSpawn.Units.Count == 4 + effect.EffectIndex &&
-                    effect.OpeningSpawn.Units.All(unit => unit.CharacterId == ForsakenId && unit.Unit.AssetKey == "HordeT1_Forsaken" &&
+                    effect.OpeningSpawn.Units.All(unit =>
+                        (secondTier ? unit.CharacterId == CorruptionHordeId && CorruptionHorde(unit.Unit) &&
+                            unit.HeroDefinition != null && CorruptionHorde(unit.HeroDefinition.Unit)
+                            : unit.CharacterId == ForsakenId && unit.Unit.AssetKey == "HordeT1_Forsaken") &&
                         unit.Unit.Team == CombatTeam.Enemy && unit.Fallback == null && unit.ExternalInteractions.Count == 0 &&
                         unit.HeroDefinition?.Unit.AssetKey == unit.Unit.AssetKey && unit.HeroDefinition.Unit.Team == CombatTeam.Enemy &&
                         unit.HeroDefinition.ExternalInteractions.Count == 0)
-                    ? null : "Missing or changed original Forsaken trial opening-spawn definition.";
+                    ? null : secondTier ? "Missing or changed corruption horde trial opening-spawn definition."
+                        : "Missing or changed original Forsaken trial opening-spawn definition.";
             if (owner.DataId == SpikeRocksT2DataId && owner.AssetKey == "Enemy_SpawnSpikeRocksT2")
                 return owner.IsCovenant == false && owner.DisallowedInPlacementPhase == true &&
                     owner.EffectTypes.SequenceEqual(Enumerable.Repeat(Effect, 3)) && effect.EffectIndex >= 0 && effect.EffectIndex < 3 &&

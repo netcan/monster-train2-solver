@@ -9,6 +9,8 @@ try {
         dotnet build src/ModelChecks/ModelChecks.csproj -c Release --no-restore -p:WarningLevel=0 -v:q
         if ($LASTEXITCODE -ne 0) { throw 'Advice check build failed.' }
     }
+    dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --opening-corruption-horde tests/fixtures/advisor/continuations/opening-corruption-horde.mt2f
+    if ($LASTEXITCODE -ne 0) { throw 'Corruption horde opening failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --forced-turn-search tests/fixtures/planning/search/forced-turn-corruptor.mt2f
     if ($LASTEXITCODE -ne 0) { throw 'Forced turn search failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --lower-ember-moon tests/fixtures/advisor/moon/lower-ember-capacity.mt2f

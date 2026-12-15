@@ -1,5 +1,21 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
+using MonsterTrain2Poju.Fixtures;
+if (args.Length == 2 && args[0] == "--opening-corruption-horde")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var opening = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    if (RelicModel.Validate(opening.Spawn.Train.Context!) is string error)
+        throw new InvalidOperationException(error);
+    var first = BattleTurnModel.EndTurn(opening).State!;
+    var counts = first.Spawn.Train.Rooms.Select(room =>
+        room.Units.Count(unit => unit.AssetKey == "HordeT2_DeathAddsCorruption"));
+    // The normal wave also brings three of the same unit to the bottom floor.
+    if (!counts.SequenceEqual(new[] { 3, 5, 4, 0 }))
+        throw new InvalidOperationException("Unexpected corruption horde distribution.");
+    Console.WriteLine("Corruption horde opening passed.");
+    return;
+}
 if (args.Length == 2 && args[0] == "--forced-turn-search")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);
