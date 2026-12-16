@@ -70,6 +70,8 @@ namespace MonsterTrain2Poju.Model
         public BattleSearchMetrics SearchMetrics { get; }
         public bool StoppedEarly { get; }
         public int? PyreHealthUpperBound { get; }
+        // Explored terminal paths that ended in defeat during this search.
+        public int DefeatedWitnesses { get; }
 
         internal BattlePlanResult(BattleTurnState state, RoomOutcome outcome, IReadOnlyList<BattleSearchStep> steps,
             double score, int turns, int nodes, int duplicates, int beamPruned, TimeSpan elapsed,
@@ -78,7 +80,7 @@ namespace MonsterTrain2Poju.Model
             int requestedTurns = 0, bool usedShorterHorizon = false, bool searchedToBattleEnd = false,
             bool stepLimit = false, int maxSteps = 256, IReadOnlyList<int>? workerThreadIds = null,
             BattleSearchMetrics? searchMetrics = null, bool stoppedEarly = false, int? pyreHealthUpperBound = null,
-            int beamExpandedNodes = 0)
+            int beamExpandedNodes = 0, int defeatedWitnesses = 0)
         {
             State = state; Outcome = outcome; Steps = Array.AsReadOnly(steps.ToArray()); Score = score;
             TurnsCompleted = turns; ExpandedNodes = nodes; DuplicateStates = duplicates; BeamPruned = beamPruned;
@@ -91,7 +93,7 @@ namespace MonsterTrain2Poju.Model
             SearchedToBattleEnd = searchedToBattleEnd; ReachedStepLimit = stepLimit; MaxSteps = maxSteps;
             WorkerThreadIds = Array.AsReadOnly((workerThreadIds ?? new[] { Thread.CurrentThread.ManagedThreadId }).ToArray());
             SearchMetrics = searchMetrics ?? new BattleSearchMetrics();
-            StoppedEarly = stoppedEarly; PyreHealthUpperBound = pyreHealthUpperBound;
+            StoppedEarly = stoppedEarly; PyreHealthUpperBound = pyreHealthUpperBound; DefeatedWitnesses = defeatedWitnesses;
         }
     }
 
@@ -173,7 +175,7 @@ namespace MonsterTrain2Poju.Model
             evaluate ??= Evaluate;
             var workspace = new BattleSearchWorkspace(optimizeTransitions, cacheTrainValidation);
             int maxTurns = options.SearchToBattleEnd ? options.MaxSteps + 1 : options.MaxTurns;
-            int nodes = 0, duplicates = 0, pruned = 0, beamNodes = 0;
+            int nodes = 0, duplicates = 0, pruned = 0, beamNodes = 0, defeatedWitnesses = 0;
             bool timedOut = false, cancelled = false, nodeLimit = false, actionLimit = false, stepLimit = false;
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var seedStates = new HashSet<string>(StringComparer.Ordinal);
@@ -246,6 +248,7 @@ namespace MonsterTrain2Poju.Model
                 bool improvedBest = (Terminal(node) || node.Turns >= maxTurns) && (best == null || Better(node, best));
                 if (improvedBest) best = node;
                 if (improvedBest && node.Outcome == RoomOutcome.BattleWon) reportWinPyre?.Invoke(PyreHealth(node.State));
+                if (node.Outcome == RoomOutcome.PlayerDefeated) defeatedWitnesses++;
                 earlyStop?.Consider(node.State, node.Outcome);
                 if (improvedBest && node.Outcome == RoomOutcome.BattleWon && onWinningIncumbent != null &&
                     !cancellationToken.IsCancellationRequested && earlyStop?.Reached != true)
@@ -259,7 +262,7 @@ namespace MonsterTrain2Poju.Model
                         requestedTurns: maxTurns, usedShorterHorizon: false, searchedToBattleEnd: options.SearchToBattleEnd,
                         stepLimit: stepLimit, maxSteps: options.MaxSteps, searchMetrics: incumbentMetrics,
                         stoppedEarly: false, pyreHealthUpperBound: earlyStop?.PyreHealthUpperBound,
-                        beamExpandedNodes: beamNodes));
+                        beamExpandedNodes: beamNodes, defeatedWitnesses: defeatedWitnesses));
                 }
                 // A usable shorter window ends after a complete EndTurn. Do
                 // not publish an arbitrary truncated action sequence.
@@ -963,7 +966,7 @@ namespace MonsterTrain2Poju.Model
                 unsupported, shorter ? null : policyBaselineScore,
                 maxTurns, shorter, options.SearchToBattleEnd, stepLimit, options.MaxSteps, searchMetrics: finalMetrics,
                 stoppedEarly: earlyStop?.Reached == true, pyreHealthUpperBound: earlyStop?.PyreHealthUpperBound,
-                beamExpandedNodes: beamNodes);
+                beamExpandedNodes: beamNodes, defeatedWitnesses: defeatedWitnesses);
         }
 
         private sealed class Node

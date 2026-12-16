@@ -280,7 +280,7 @@ namespace MonsterTrain2Poju.Model
                 results.SelectMany(result => result.WorkerThreadIds).Distinct().ToArray(),
                 BattleSearchMetrics.Sum(results.Select(result => result.SearchMetrics)),
                 results.Any(result => result.StoppedEarly), earlyStop?.PyreHealthUpperBound,
-                results.Sum(result => result.BeamExpandedNodes));
+                results.Sum(result => result.BeamExpandedNodes), results.Sum(result => result.DefeatedWitnesses));
         }
 
         internal static BattlePlanResult ExploreTerminalRoutes(BattleTurnState source, BattlePlannerOptions options,

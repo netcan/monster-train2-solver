@@ -88,7 +88,13 @@ namespace MonsterTrain2Poju.Probe
             Require((string)AccessTools.Method(formatter, "SearchScope").Invoke(null, new object[] { true, 3 }) == "整场搜索" &&
                 (string)AccessTools.Method(formatter, "SearchScope").Invoke(null, new object[] { false, 3 }) == "未来 3 回合",
                 "whole-battle search is labeled as a three-turn window");
-            forecastScopeChecks += 8;
+            string HeaderW(RoomOutcome outcome, int turns, int current, int final, int witnesses) =>
+                (string)AccessTools.Method(formatter, "Describe").Invoke(null, new object[] { outcome, turns, current, final, null, witnesses });
+            string witnessed = HeaderW(RoomOutcome.Exchanged, 7, 72, 1, 5);
+            Require(witnessed.Contains("已探索 5 条失败终局") && witnessed.Contains("模型内未找到胜利线") &&
+                witnessed.Contains("整场战损尚未确定"), "partial forecast hides explored defeat witnesses");
+            Require(!partial.Contains("失败终局"), "defeat witness line leaked into a zero-witness forecast");
+            forecastScopeChecks += 10;
             log.LogInfo("PLAYER-ADVISOR-FORECAST-SCOPE-PASS cases=" + forecastScopeChecks);
         }
 

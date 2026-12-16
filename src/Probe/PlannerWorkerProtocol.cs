@@ -130,6 +130,7 @@ namespace MonsterTrain2Poju.Probe
             public WireMetrics? SearchMetrics { get; set; }
             public bool StoppedEarly { get; set; }
             public int? PyreHealthUpperBound { get; set; }
+            public int DefeatedWitnesses { get; set; }
         }
 
         internal sealed class WireContinuation
@@ -187,7 +188,8 @@ namespace MonsterTrain2Poju.Probe
                 TrainValidations = plan.SearchMetrics.TrainValidations
             },
             StoppedEarly = plan.StoppedEarly,
-            PyreHealthUpperBound = plan.PyreHealthUpperBound
+            PyreHealthUpperBound = plan.PyreHealthUpperBound,
+            DefeatedWitnesses = plan.DefeatedWitnesses
         };
 
         internal static BattlePlanResult FromWire(WirePlan wire)
@@ -210,7 +212,7 @@ namespace MonsterTrain2Poju.Probe
                 unsupported, wire.PolicyBaselineScore, wire.RequestedTurns, wire.UsedShorterHorizon,
                 wire.SearchedToBattleEnd, wire.ReachedStepLimit, wire.MaxSteps,
                 wire.WorkerThreadIds?.Length > 0 ? wire.WorkerThreadIds : null,
-                metrics, wire.StoppedEarly, wire.PyreHealthUpperBound, wire.BeamExpandedNodes);
+                metrics, wire.StoppedEarly, wire.PyreHealthUpperBound, wire.BeamExpandedNodes, wire.DefeatedWitnesses);
         }
 
         internal static WireContinuation? ToWire(VerifiedAdviceContinuation? continuation)

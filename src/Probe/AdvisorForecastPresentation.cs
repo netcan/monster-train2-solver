@@ -16,7 +16,7 @@ namespace MonsterTrain2Poju.Probe
             outcome is RoomOutcome.BattleWon or RoomOutcome.PlayerDefeated or RoomOutcome.Stalemate;
 
         internal static string Describe(RoomOutcome outcome, int turns, int currentHp, int forecastHp,
-            BattleTurnState? forecast = null)
+            BattleTurnState? forecast = null, int defeatedWitnesses = 0)
         {
             int loss = Math.Max(0, currentHp - forecastHp);
             if (outcome == RoomOutcome.BattleWon && forecastHp <= 0)
@@ -29,14 +29,19 @@ namespace MonsterTrain2Poju.Probe
                 if (bosses is { Length: > 0 })
                     return "部分方案 · 仅预测 " + turns + " 回合\n窗口末预计薪火 " + forecastHp +
                         " 血 · " + (bosses.Length == 1 ? "Boss 剩 " + bosses[0].Health + " 血" : "仍有存活的 Boss") +
-                        "\nBoss 战未结束，整场战损尚未确定";
+                        "\nBoss 战未结束，整场战损尚未确定" + WitnessLine(defeatedWitnesses);
                 return "部分方案 · 仅预测 " + turns + " 回合\n窗口末预计薪火 " + forecastHp +
-                    " 血 · 窗口内预计损失 " + loss + "\n整场战损尚未确定";
+                    " 血 · 窗口内预计损失 " + loss + "\n整场战损尚未确定" + WitnessLine(defeatedWitnesses);
             }
             string result = outcome == RoomOutcome.BattleWon ? "整场预计获胜" :
                 outcome == RoomOutcome.PlayerDefeated ? "整场预计战败" : "预计僵持";
             return result + " · 薪火 " + currentHp + " → " + forecastHp + " 血 · 后续预计损失 " + loss;
         }
+
+        // Explored defeat terminals make the unresolved-window wording honest.
+        private static string WitnessLine(int defeatedWitnesses) => defeatedWitnesses > 0
+            ? "\n已探索 " + defeatedWitnesses + " 条失败终局 · 模型内未找到胜利线"
+            : "";
 
         internal static string Ability(string unit, string ability, int sourceRoom, int? currentCost) =>
             "【单位技能】" + unit + "：" + ability +

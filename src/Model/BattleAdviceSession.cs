@@ -710,7 +710,7 @@ namespace MonsterTrain2Poju.Model
                 0, blocked.ExpandedNodes, blocked.DuplicateStates, blocked.BeamPruned, blocked.Elapsed,
                 blocked.TimedOut, false, blocked.ReachedNodeLimit, blocked.ReachedActionLimit, false,
                 blocked.UnsupportedAttempts, null, maxSteps: 1, workerThreadIds: blocked.WorkerThreadIds,
-                searchMetrics: blocked.SearchMetrics, beamExpandedNodes: blocked.BeamExpandedNodes);
+                searchMetrics: blocked.SearchMetrics, beamExpandedNodes: blocked.BeamExpandedNodes, defeatedWitnesses: blocked.DefeatedWitnesses);
         }
 
         private static bool DirectCurrentAction(PlayCardAction? action) => action is
