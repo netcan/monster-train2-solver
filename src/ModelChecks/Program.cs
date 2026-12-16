@@ -52,7 +52,8 @@ if (args.Length == 2 && args[0] == "--revenge-harvest-trial")
     var plan = BattlePlanner.PlanCore(opening, trialKeys.Key, options, null, default, true,
         beamPartitionIndex: 3, beamPartitionStride: 6, skipPrimarySeed: true, explorationRoom: 2);
     BattleAdviceSession.Verify(opening, plan);
-    if (plan.Outcome != RoomOutcome.BattleWon || plan.UsedShorterHorizon ||
+    // Replaying each mutation from deployment previously took 518 nodes.
+    if (plan.Outcome != RoomOutcome.BattleWon || plan.UsedShorterHorizon || plan.ExpandedNodes > 450 ||
         plan.State.Spawn.Train.Rooms.SelectMany(room => room.Units).Single(u => u.IsPyre).Health != 35)
         throw new InvalidOperationException("Expected a verified no-loss Angel Duo victory.");
     Console.WriteLine($"Revenge and Harvest trial passed, verified {plan.Steps.Count} steps.");

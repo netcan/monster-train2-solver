@@ -471,7 +471,7 @@ namespace MonsterTrain2Poju.Model
             }
 
             Node TacticalRollout(Node current, int room, bool prioritizeChampion = true, Random? exploration = null,
-                int[]? turnSeeds = null)
+                int[]? turnSeeds = null, List<Node>? checkpoints = null)
             {
                 int sampledTurn = -1;
                 List<Node>? trail = canSuffixRepair ? new List<Node>() : null;
@@ -506,6 +506,7 @@ namespace MonsterTrain2Poju.Model
                         BattleEndTurnCandidate? ended = FinishSeedTurn(ref current);
                         if (ended == null) break;
                         current = Child(current, ended.Result.State!, ended.Result.Outcome, ended.Step);
+                        if (checkpoints != null && !Terminal(current)) checkpoints.Add(current);
                         if (trail != null && !Terminal(current)) trail.Add(current);
                     }
                     if (exploration == null && current.Turns == 0) seedStates.Add(current.Turns + "|" + stateKey(current.State));
@@ -584,25 +585,44 @@ namespace MonsterTrain2Poju.Model
                 if (source.Spawn.Turn == 0 && beamPartitionStride >= 3 && beamPartitionIndex >= (beamPartitionStride + 1) / 2)
                 {
                     int room = explorationRoom.Value;
-                    var baseline = TacticalRollout(root, room);
+                    var opening = new List<Node> { root };
+                    var baseline = TacticalRollout(root, room, checkpoints: opening);
                     if (baseline.Outcome == RoomOutcome.PlayerDefeated && baseline.Turns > 1 &&
                         baseline.State.Spawn.Train.Rooms.Any(r => r.Units.Any(u => u.IsBoss == true && u.Health > 0)))
                     {
                         var random = new Random(beamPartitionIndex);
-                        var pool = new List<(long Health, int[] Seeds)>();
+                        // Keep boss damage specialists alongside workers that prioritize surviving waves.
+                        bool defend = beamPartitionIndex == beamPartitionStride - 1;
+                        var pool = new List<(int Turns, long Health, int[] Seeds, List<Node> Starts)>();
+                        var initial = Enumerable.Repeat(-1, baseline.Turns - 1).ToArray();
                         for (int i = 0; i < 16 && nodes < limit && !Stop() && BestWinPyre() == 0; i++)
                         {
-                            var seeds = pool.Count == 0 ? Enumerable.Repeat(-1, baseline.Turns - 1).ToArray()
-                                : (int[])pool[random.Next(pool.Count)].Seeds.Clone();
+                            var parent = pool.Count == 0 ? (Turns: baseline.Turns, Health: 0L, Seeds: initial, Starts: opening)
+                                : pool[random.Next(pool.Count)];
+                            var seeds = (int[])parent.Seeds.Clone();
+                            if (defend && parent.Starts.Count > seeds.Length)
+                            {
+                                int previous = seeds.Length;
+                                Array.Resize(ref seeds, parent.Starts.Count);
+                                for (int t = previous; t < seeds.Length; t++) seeds[t] = -1;
+                            }
                             for (int j = 0; j <= i % 4; j++)
                                 seeds[random.Next(seeds.Length)] = random.Next(5) == 0 ? -1 : random.Next();
-                            var trial = TacticalRollout(root, room, turnSeeds: seeds);
+                            int first = 0;
+                            while (first < seeds.Length && seeds[first] == (first < parent.Seeds.Length ? parent.Seeds[first] : -1))
+                                first++;
+                            if (first >= seeds.Length || first >= parent.Starts.Count) continue;
+                            // Checkpoints belong to this worker and this exact parent. Each turn
+                            // resets its policy RNG, so the unchanged prefix is reusable.
+                            var starts = parent.Starts.GetRange(0, first + 1);
+                            var trial = TacticalRollout(starts[first], room, turnSeeds: seeds, checkpoints: starts);
                             if (trial.Outcome != RoomOutcome.PlayerDefeated) continue;
                             long health = trial.State.Spawn.Train.Rooms.SelectMany(r => r.Units)
                                 .Where(u => u.IsBoss == true).Sum(u => (long)u.Health);
-                            if (health <= 0 || pool.Any(p => p.Health == health)) continue;
-                            pool.Add((health, seeds));
-                            pool.Sort((a, b) => a.Health.CompareTo(b.Health));
+                            if (health <= 0 || pool.Any(p => p.Health == health && (!defend || p.Turns == trial.Turns))) continue;
+                            pool.Add((trial.Turns, health, seeds, starts));
+                            pool.Sort((a, b) => defend && a.Turns != b.Turns
+                                ? b.Turns.CompareTo(a.Turns) : a.Health.CompareTo(b.Health));
                             if (pool.Count > 5) pool.RemoveAt(5);
                         }
                     }
