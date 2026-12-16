@@ -41,7 +41,7 @@ namespace MonsterTrain2Poju.Probe
         private bool ManualSession => playerSession || Environment.GetEnvironmentVariable("MT2_PROBE_SCENARIO") == "advisor";
         private GameObject canvas = null!;
         private GameObject panel = null!;
-        private Text body = null!, pauseLabel = null!, toggleLabel = null!, planLabel = null!, statusLabel = null!;
+        private Text body = null!, pauseLabel = null!, planLabel = null!, statusLabel = null!;
         private Text? budgetLabel;
         private ScrollRect planScroll = null!;
         private RectTransform? planScrollbarRect;
@@ -312,14 +312,14 @@ namespace MonsterTrain2Poju.Probe
                 !paused && panelVisible && !captureNeeded && !selectionPending && preparation == null &&
                 AllGameManagers.Instance?.GetSaveManager()?.PreviewMode == false && !PreviewRngIsolation.Active;
             CreateGuidanceUi(font);
-            Text Button(string title, float x, Action click, bool launcher = false, float y = 315)
+            Text Button(string title, float x, Action click, float y = 315)
             {
                 var button = new GameObject(title, typeof(RectTransform), typeof(Image), typeof(Button));
-                button.transform.SetParent(launcher ? canvas.transform : panel.transform, false);
+                button.transform.SetParent(panel.transform, false);
                 RectTransform place = button.GetComponent<RectTransform>();
-                place.anchorMin = place.anchorMax = place.pivot = new Vector2(launcher ? 1 : 0, 1);
-                place.anchoredPosition = launcher ? new Vector2(-20, -20) : new Vector2(x, -y);
-                place.sizeDelta = launcher ? new Vector2(160, 34) : new Vector2(132, 32);
+                place.anchorMin = place.anchorMax = place.pivot = new Vector2(0, 1);
+                place.anchoredPosition = new Vector2(x, -y);
+                place.sizeDelta = new Vector2(132, 32);
                 button.GetComponent<Image>().color = new Color(.12f, .22f, .29f);
                 button.GetComponent<Button>().onClick.AddListener(() => click());
                 var child = new GameObject("Label", typeof(RectTransform), typeof(Text)); child.transform.SetParent(button.transform, false);
@@ -343,7 +343,6 @@ namespace MonsterTrain2Poju.Probe
                 }, y: 16);
                 SetSearchTimeLimit(timeLimitMs);
             }
-            toggleLabel = Button(panelVisible ? "隐藏破局建议" : "显示破局建议", 0, () => SetPanelVisible(!panelVisible), launcher: true);
             SetFullPlan(showFullPlan);
             panel.SetActive(panelVisible);
             log.LogInfo("ADVISOR-UI ready resolution=" + Screen.width + "x" + Screen.height +
@@ -352,7 +351,7 @@ namespace MonsterTrain2Poju.Probe
 
         internal void Keyboard()
         {
-            if (canvas != null && Input.GetKeyDown(toggleKey)) SetPanelVisible(!panelVisible);
+            if (canvas != null && Input.GetKeyDown(toggleKey)) TogglePanel();
             if (debugSnapshots && Input.GetKeyDown(debugSnapshotKey)) WriteDebugSnapshot("manual");
         }
 
@@ -440,13 +439,12 @@ namespace MonsterTrain2Poju.Probe
             if (budgetLabel != null) budgetLabel.text = "时长 " + (value / 1000d).ToString("0.###") + " 秒";
         }
 
-        private void SetPanelVisible(bool visible)
+        private void TogglePanel()
         {
-            if (panelVisible == visible) return;
+            bool visible = !panelVisible;
             panelVisible = visible;
             if (panel != null) panel.SetActive(visible);
             if (!visible) HideGuidance();
-            if (toggleLabel != null) toggleLabel.text = visible ? "隐藏破局建议" : "显示破局建议";
             if (pauseWhenHidden) Invalidate();
         }
 
@@ -552,7 +550,7 @@ namespace MonsterTrain2Poju.Probe
 
         private void TickCore()
         {
-            // The launcher and waiting state are useful before battle managers
+            // The waiting state is useful before battle managers
             // exist and while the game loads. Only state capture must wait.
             EnsureUi();
             if (readTimeLimitMs != null)

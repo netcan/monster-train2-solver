@@ -1050,7 +1050,10 @@ namespace MonsterTrain2Poju.Probe
             if (phase == 1)
             {
                 AssertHeld();
-                Click("隐藏破局建议"); Click("隐藏破局建议");
+                Require(Field<GameObject>("canvas").GetComponentsInChildren<Button>(true)
+                    .All(button => button.transform.IsChildOf(Field<GameObject>("panel").transform)),
+                    "Unexpected floating advisor button.");
+                TogglePanel(); TogglePanel();
                 Require(Field<bool>("paused") && Field<bool>("panelVisible"), "showing cleared manual pause");
                 Click("暂停建议");
                 Require(!Field<bool>("paused") && CurrentIsNull(), "resume reused a recommendation");
@@ -1059,13 +1062,13 @@ namespace MonsterTrain2Poju.Probe
             if (phase == 2)
             {
                 if (!IsPlanning) return false;
-                Click("隐藏破局建议");
+                TogglePanel();
                 Require(!Field<GameObject>("panel").activeSelf && CurrentIsNull(), "hide retained visible advice");
                 Hold(3); return false;
             }
             if (phase == 3)
             {
-                AssertHeld(); Click("隐藏破局建议");
+                AssertHeld(); TogglePanel();
                 Require(Field<GameObject>("panel").activeSelf && CurrentIsNull(), "show reused hidden advice");
                 phase = 4; return false;
             }
@@ -1383,6 +1386,8 @@ namespace MonsterTrain2Poju.Probe
             Require(captureCount == Get<int>("Captures") && publicationCount == Get<int>("Published") && CurrentIsNull(),
                 "paused/hidden overlay captured or published");
         }
+        private static void TogglePanel() => Call("TogglePanel");
+
         private static void Click(string objectName)
         {
             Canvas.ForceUpdateCanvases();
