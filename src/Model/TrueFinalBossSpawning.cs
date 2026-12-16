@@ -67,7 +67,12 @@ namespace MonsterTrain2Poju.Model
             RelicModel.HasCombatEffects(relic) && relic.EffectTypes.Any(effect =>
                 effect == RelicSpawnSilenceModel.Effect ? RelicSpawnSilenceModel.Validate(relic) != null :
                 effect == RelicAfterSpawnChanceStatusModel.Effect ? RelicSpawnRetreatModel.Validate(relic) != null :
+                // Player equipment callbacks cannot fire during enemy birth.
+                effect == RelicModel.AddTrigger ? relic.TriggerAdditions is not
+                    [{ SourcePlayer: true, SourceEnemy: false, Triggers: [{ Kind: "OnEquipmentAdded" }] }] :
                 effect is not (
+                RelicModel.DamageEnemyOnAscend or RelicModel.DamageEnemyOnDescend or RelicModel.ModifyCardTypeCost or
+                "RelicEffectOverrideCardDraftRarity" or
                 "RelicEffectDamageOnExhaust" or "RelicEffectChangeFloorCapacity" or
                 "RelicEffectIncreasePyreHealth" or "RelicEffectIncreasePyreAttack" or
                 "RelicEffectAddRemoveTempUpgradeOnUnitTrigger" or "RelicEffectDrawOnPreOpeningDrawCascade" or

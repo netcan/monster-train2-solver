@@ -1,6 +1,30 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
 using MonsterTrain2Poju.Fixtures;
+if (args.Length == 2 && args[0] == "--true-final-rank-ten-relics")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var opening = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    var first = BattleTurnModel.EndTurn(opening);
+    if (first.State?.Spawn.TrueFinalBoss == null || first.State.Spawn.QueuedTrueFinalBoss != null)
+        throw new InvalidOperationException(first.UnsupportedReason ?? "Expected true final boss birth.");
+    var next = BattleTurnModel.EndTurn(first.State);
+    if (next.State == null) throw new InvalidOperationException(next.UnsupportedReason);
+    var deployed = new HashSet<string>();
+    foreach (var action in BattleActionModel.EnumerateSupportedPlays(opening))
+    {
+        var played = BattleActionModel.PlayCard(opening, action).State!;
+        var ally = played.Spawn.Train.Rooms.SelectMany(room => room.Units).SingleOrDefault(unit => !unit.IsPyre);
+        if (ally == null) continue;
+        deployed.Add(ally.AssetKey);
+        var born = BattleTurnModel.EndTurn(played);
+        if (born.State?.Spawn.TrueFinalBoss == null)
+            throw new InvalidOperationException(ally.AssetKey + " " + born.UnsupportedReason);
+    }
+    if (deployed.Count != 6) throw new InvalidOperationException("Expected six distinct opening units.");
+    Console.WriteLine("True final boss birth and all six opening units passed.");
+    return;
+}
 if (args.Length == 2 && args[0] == "--undo-winning-turn")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

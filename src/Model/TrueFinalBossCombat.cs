@@ -80,6 +80,12 @@ namespace MonsterTrain2Poju.Model
                     Subtype.Length: 0, ExcludedSubtypes.Count: 0 };
         }
 
+        // Hollows gain maximum health on spawn independently of card upgrades.
+        private static int HollowSpawnHealth(CombatUnit unit) =>
+            unit.AssetKey is "MonsterHollowGolem" or "MonsterIronMaiden" &&
+            unit.Triggers.Where(t => t.Kind == "OnSpawn").ToArray() is
+                [{ FireCount: 1, Effects: [{ Type: "CardEffectAdjustMaxHealth", Value: 60 }] }] ? 60 : 0;
+
         // The Pyre Heart installs a temporary slay trigger on each monster.
         // Keep the source card and all triggers for the ordinary combat engine.
         private static bool SupportsSavageryAlly(CombatUnit unit, CombatContext? context)
@@ -98,7 +104,7 @@ namespace MonsterTrain2Poju.Model
                 mods.Upgrades.Any(m => !Numeric(m.Stats) || m.ExternalInteractions.Count != 0 ||
                     m.AssetKey is not ("PyreHeartSavagery_BonusStats_UpgradeData" or "HealOnHarvestTrigger2")) ||
                 CardModifierModel.UpgradedStat(health, "Health", true, card.Permanent) +
-                    mods.Upgrades.Sum(m => (long)m.Stats.Health) != unit.MaxHealth)
+                    mods.Upgrades.Sum(m => (long)m.Stats.Health) + HollowSpawnHealth(unit) != unit.MaxHealth)
                 return false;
             // Growth is reflected in the permanent card after live kills, but
             // temporary combat previews only update the actor.
@@ -122,7 +128,14 @@ namespace MonsterTrain2Poju.Model
                 unit.Triggers.All(t => t.Effects.All(e => t.Kind == "OnKill" &&
                     e.Type is "CardEffectAddCardUpgradeToUnits" or "CardEffectRewardGold" ||
                     t.Kind == "OnAttacking" && e.Type == "CardEffectAddStatusEffect" ||
+                    t.Kind == "OnEquipmentAdded" && e.Type == "CardEffectHeal" &&
+                        context.Relics.Any(r => r.AssetKey == "SurgeonsStitcher" && !TrueFinalBossSpawningModel.UnsupportedRelic(r)) ||
                     (unit.AssetKey, t.Kind, e.Type) is
+                        ("MonsterChampionAwokenHollow", "OnHeal", "CardEffectDamage") or
+                        ("MonsterHollowGolem" or "MonsterIronMaiden", "OnSpawn", "CardEffectAdjustMaxHealth") or
+                        ("MonsterHollowGolem", "OnHeal", "CardEffectAddTempCardUpgradeToUnits") or
+                        ("MonsterIronMaiden", "OnHeal", "CardEffectAddStatusEffect") or
+                        ("ShatteredShell", "OnKill", "CardEffectAddTempCardUpgradeToUnits") or
                         ("MonsterTombExploding", "OnDeath", "CardEffectDamage") or
                         ("MoltenEncasement", "OnDeath", "CardEffectAddStatusEffect") or
                         ("MonsterBlightedTotem", "CardSpellPlayed", "CardEffectAddStatusEffect") ||
