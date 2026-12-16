@@ -24,7 +24,17 @@ if (args.Length == 2 && args[0] == "--revenge-harvest-trial")
         if (next == null || next.Spawn.Turn >= 10) break;
         current = next;
     }
-    Console.WriteLine("Revenge and Harvest trial passed.");
+    // Exercise one refinement partition even on hosts with fewer than six workers.
+    using var trialKeys = new BattleStateKeys();
+    var options = new BattlePlannerOptions(2048, 3, 8, timeLimit: TimeSpan.FromSeconds(60),
+        allowShorterHorizon: true, searchToBattleEnd: true, stopAtBestPyreHealth: true);
+    var plan = BattlePlanner.PlanCore(opening, trialKeys.Key, options, null, default, true,
+        beamPartitionIndex: 3, beamPartitionStride: 6, skipPrimarySeed: true, explorationRoom: 2);
+    BattleAdviceSession.Verify(opening, plan);
+    if (plan.Outcome != RoomOutcome.BattleWon || plan.UsedShorterHorizon ||
+        plan.State.Spawn.Train.Rooms.SelectMany(room => room.Units).Single(u => u.IsPyre).Health != 35)
+        throw new InvalidOperationException("Expected a verified no-loss Angel Duo victory.");
+    Console.WriteLine($"Revenge and Harvest trial passed, verified {plan.Steps.Count} steps.");
     return;
 }
 if (args.Length == 2 && args[0] == "--opening-corruption-horde")

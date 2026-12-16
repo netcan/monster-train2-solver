@@ -467,8 +467,10 @@ namespace MonsterTrain2Poju.Model
                 }
             }
 
-            Node TacticalRollout(Node current, int room, bool prioritizeChampion = true, Random? exploration = null)
+            Node TacticalRollout(Node current, int room, bool prioritizeChampion = true, Random? exploration = null,
+                int[]? turnSeeds = null)
             {
+                int sampledTurn = -1;
                 List<Node>? trail = canSuffixRepair ? new List<Node>() : null;
                 if (trail != null && !Terminal(current) && current.Actions == 0 && current.Turns > 0)
                     trail.Add(current);
@@ -478,6 +480,12 @@ namespace MonsterTrain2Poju.Model
                     SupportedActionCandidate? chosen = null;
                     if (current.Actions < options.MaxActionsPerTurn)
                     {
+                        if (turnSeeds != null && sampledTurn != current.Turns)
+                        {
+                            sampledTurn = current.Turns;
+                            exploration = sampledTurn < turnSeeds.Length && turnSeeds[sampledTurn] >= 0
+                                ? new Random(turnSeeds[sampledTurn]) : null;
+                        }
                         // Sampled choices cannot use the deterministic policy cache. The
                         // transition cache remains valid for the selected actions.
                         chosen = exploration == null
@@ -567,6 +575,35 @@ namespace MonsterTrain2Poju.Model
             if (explorationRoom.HasValue && options.MaxNodes >= 512 && !Stop() && BestWinPyre() == 0)
             {
                 int limit = nodes + options.MaxNodes / 3;
+                // Preserve successful stretches of play. Mutating a turn must not
+                // shift the random stream for all subsequent turns.
+                // Keep the first half of workers on independent full rollouts.
+                if (source.Spawn.Turn == 0 && beamPartitionStride >= 3 && beamPartitionIndex >= (beamPartitionStride + 1) / 2)
+                {
+                    int room = explorationRoom.Value;
+                    var baseline = TacticalRollout(root, room);
+                    if (baseline.Outcome == RoomOutcome.PlayerDefeated && baseline.Turns > 1 &&
+                        baseline.State.Spawn.Train.Rooms.Any(r => r.Units.Any(u => u.IsBoss == true && u.Health > 0)))
+                    {
+                        var random = new Random(beamPartitionIndex);
+                        var pool = new List<(long Health, int[] Seeds)>();
+                        for (int i = 0; i < 16 && nodes < limit && !Stop() && BestWinPyre() == 0; i++)
+                        {
+                            var seeds = pool.Count == 0 ? Enumerable.Repeat(-1, baseline.Turns - 1).ToArray()
+                                : (int[])pool[random.Next(pool.Count)].Seeds.Clone();
+                            for (int j = 0; j <= i % 4; j++)
+                                seeds[random.Next(seeds.Length)] = random.Next(5) == 0 ? -1 : random.Next();
+                            var trial = TacticalRollout(root, room, turnSeeds: seeds);
+                            if (trial.Outcome != RoomOutcome.PlayerDefeated) continue;
+                            long health = trial.State.Spawn.Train.Rooms.SelectMany(r => r.Units)
+                                .Where(u => u.IsBoss == true).Sum(u => (long)u.Health);
+                            if (health <= 0 || pool.Any(p => p.Health == health)) continue;
+                            pool.Add((health, seeds));
+                            pool.Sort((a, b) => a.Health.CompareTo(b.Health));
+                            if (pool.Count > 5) pool.RemoveAt(5);
+                        }
+                    }
+                }
                 for (int seed = beamPartitionIndex; nodes < limit && !Stop() && BestWinPyre() == 0;
                     seed += beamPartitionStride)
                 {
