@@ -93,14 +93,22 @@ namespace MonsterTrain2Poju.Model
         {
             CombatRelicState[] owners = context?.Relics?.Where(owner => owner.IsCovenant == true).ToArray()
                 ?? System.Array.Empty<CombatRelicState>();
-            if (asset == "Boss_Level8_Corrupter_TitanTrial" && owners.Length > 0)
+            if (asset is "Boss_Level8_Corrupter_TitanTrial" or "Boss_Level8_Fragile_TitanTrial" && owners.Length > 0)
+            {
+                var substitutions = context!.Relics!.Where(r => r.EffectTypes.Contains("RelicEffectOnSpawnHeroSubstitution")).ToArray();
+                bool matches = asset == "Boss_Level8_Fragile_TitanTrial"
+                    ? substitutions is [{ AssetKey: "Enemy_CorruptSeraph_AddMeleeWeaknessToUnit_TitanTrial",
+                        DataId: "58306a0c-d4b4-4a99-8531-fb76ea12650c", IsCovenant: false,
+                        EffectTypes: ["RelicEffectAddStatusEffectOnSpawn", "RelicEffectOnSpawnHeroSubstitution"],
+                        SpawnStatuses: [{ EffectIndex: 0, TargetPlayer: true, TargetEnemy: false,
+                            Statuses: [{ Id: "melee weakness", Stacks: 2 }] }] }]
+                    : substitutions is [{ AssetKey: "Enemy_CorruptSeraph_ApplyStatuses_TitanTrial",
+                        DataId: "db574c54-f2fb-4c40-9489-32ddb85ad443", IsCovenant: false,
+                        EffectTypes: ["RelicEffectOnSpawnHeroSubstitution"] }];
                 return owners.Length == 10 && OrderedOwners(owners) && CalibratedOrdinaryWaveOwners(owners) &&
                     owners[0].AssetKey == "Covenant01_StrongerEnemiesMoreCards" &&
-                    stats is { Attack: 0, Health: 3500 } && MatchesOrigins(context, stats) &&
-                    context!.Relics!.Where(r => r.EffectTypes.Contains("RelicEffectOnSpawnHeroSubstitution"))
-                        .ToArray() is [{ AssetKey: "Enemy_CorruptSeraph_ApplyStatuses_TitanTrial",
-                            DataId: "db574c54-f2fb-4c40-9489-32ddb85ad443", IsCovenant: false,
-                            EffectTypes: ["RelicEffectOnSpawnHeroSubstitution"] }];
+                    stats is { Attack: 0, Health: 3500 } && MatchesOrigins(context, stats) && matches;
+            }
             return CalibratedOuterBossOwners(owners, asset);
         }
 

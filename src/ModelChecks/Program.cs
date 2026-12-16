@@ -185,8 +185,9 @@ if (args.Length >= 2 && args[0] == "--discover-battle-wins")
     }
     return;
 }
-if (args.Length == 2 && args[0] == "--corrupter-trial-rank-ten-only")
+if (args.Length == 2 && args[0] is "--corrupter-trial-rank-ten-only" or "--fragile-trial-rank-ten-only")
 {
+    bool fragile = args[0] == "--fragile-trial-rank-ten-only";
     using var fixture = ModelJson.ReadFixture(args[1]);
     var deployment = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
     var actor = deployment.Spawn.QueuedOuterBoss!.Actor;
@@ -197,15 +198,18 @@ if (args.Length == 2 && args[0] == "--corrupter-trial-rank-ten-only")
         Accepted(new EnemyBirthStatAdjustment(0, 3500, ids.Reverse().ToArray())) ||
         Accepted(new EnemyBirthStatAdjustment(0, 3501, ids)) ||
         Accepted(new EnemyBirthStatAdjustment(1, 3500, ids)))
-        throw new InvalidOperationException("Expected original rank-ten Corrupter birth stats and ordered sources.");
+        throw new InvalidOperationException("Expected original rank-ten birth stats and ordered sources.");
+    if (TrueFinalBossCovenantModel.CalibratedOuterBossOwners(deployment.Spawn.Train.Context,
+        fragile ? "Boss_Level8_Corrupter_TitanTrial" : "Boss_Level8_Fragile_TitanTrial", actor.BirthStats))
+        throw new InvalidOperationException("Trial substitution accepted the wrong boss.");
     var result = BattleTurnModel.EndTurn(deployment);
     if (!result.Supported) throw new InvalidOperationException(result.UnsupportedReason);
     var boss = result.State!.Spawn.Train.Rooms.SelectMany(r => r.Units)
-        .Single(u => u.AssetKey == "Boss_Level8_Corrupter_TitanTrial");
-    if (boss.MaxHealth != 6300) throw new InvalidOperationException($"Unexpected boss health {boss.MaxHealth}");
+        .Single(u => u.AssetKey == (fragile ? "Boss_Level8_Fragile_TitanTrial" : "Boss_Level8_Corrupter_TitanTrial"));
+    if (boss.MaxHealth != (fragile ? 6500 : 6300)) throw new InvalidOperationException($"Unexpected boss health {boss.MaxHealth}");
     if (fixture.RootElement.TryGetProperty("Victory", out _))
         CorrupterTacticalChecks.Run(fixture.RootElement, deployment);
-    Console.WriteLine("CORRUPTER-TRIAL-RANK-TEN PASS");
+    Console.WriteLine(fragile ? "FRAGILE-TRIAL-RANK-TEN PASS" : "CORRUPTER-TRIAL-RANK-TEN PASS");
     return;
 }
 if (args.Length is 2 or 3 && args[0] == "--improve-winning-turn-only")

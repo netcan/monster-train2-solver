@@ -29,6 +29,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Partial turn refresh failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --upgraded-ability-preview tests/fixtures/advisor/continuations/upgraded-ability-preview.mt2f
     if ($LASTEXITCODE -ne 0) { throw 'Upgraded ability preview triggered a new search.' }
+    dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --fragile-trial-rank-ten-only tests/fixtures/planning/search/fragile-rank-ten.mt2f
+    if ($LASTEXITCODE -ne 0) { throw 'Fragile rank-ten trial failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --corrupter-trial-rank-ten-only tests/fixtures/planning/search/corrupter-rank-ten.mt2f
     if ($LASTEXITCODE -ne 0) { throw 'Corrupter tactics and victory replay failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --tentative-advice-only
