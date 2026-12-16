@@ -1380,14 +1380,14 @@ namespace MonsterTrain2Poju.Model
 
         internal static string? Validate(RoomCombatState state, int? dyingTargetId = null, bool linkedHealthOnly = false,
             bool halfHealthLifecycle = true, bool allowFreshHivemind = false, bool allowFirstHivemindCombat = false,
-            bool allowInfestedTerminalAscension = false)
+            bool allowInfestedTerminalAscension = false, int? beforeSpawnId = null)
         {
             // Real direct and battle queue scheduling share native callbacks.
             // Shared aura worlds keep their independent guard. Captured card
             // hover copies additionally calibrate lethal half-health lifecycle.
             halfHealthLifecycle &= state.Context?.Enchantments == null || state.Preview &&
                 state.Context?.Enchantments?.TemporaryPreviewUnitIds != null;
-            bool linkedCombat = TrueFinalBossCombatModel.Supports(state, maximumPreview: linkedHealthOnly);
+            bool linkedCombat = TrueFinalBossCombatModel.Supports(state, maximumPreview: linkedHealthOnly, beforeSpawnId: beforeSpawnId);
             linkedHealthOnly |= linkedCombat;
             string? relicError = RelicModel.Validate(state.Context);
             if (relicError != null) return relicError;

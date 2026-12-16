@@ -156,7 +156,8 @@ namespace MonsterTrain2Poju.Model
             state = new RoomCombatState(state.RoomIndex, state.Deployment,
                 state.Units.Select(unit => unit.Id == unitId ? actor : unit).ToArray(), state.ExternalInteractions,
                 state.Context, state.Preview, state.ActiveCompanionBossIds);
-            error = RoomCombatModel.Validate(state);
+            // CharacterAdded installs relic triggers before the new unit receives OnSpawn.
+            error = RoomCombatModel.Validate(state, beforeSpawnId: unitId);
             return error == null ? new RoomCombatResult(state, RoomOutcome.Exchanged, 0, new List<CombatEvent>(),
                 pendingCallbacks: callbacks) : Fail(error);
             // This native effect does not notify its relic or record its conditions.

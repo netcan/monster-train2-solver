@@ -36,11 +36,35 @@ if (args.Length == 2 && args[0] == "--true-final-rank-ten-relics")
             var exchange = BattleTurnModel.EndTurn(result);
             if (exchange.State == null) throw new InvalidOperationException(exchange.UnsupportedReason);
         }
+        var secondTurn = BattleTurnModel.EndTurn(turn).State!;
+        var summons = BattleActionModel.EnumerateSupportedPlays(secondTurn);
+        foreach (int room in Enumerable.Range(0, 3))
+        foreach (int cardId in new[] { 4, 12 })
+        {
+            var summon = summons.First(a => a.CardInstanceId == cardId && a.RoomIndex == room);
+            var spawned = BattleActionModel.PlayCard(secondTurn, summon).State!;
+            var train = spawned.Spawn.Train;
+            var body = train.Rooms[room].Units.Single(u => u.SpawnerCardId == cardId && u.Team == CombatTeam.Player);
+            if (cardId == 4)
+            {
+                if (body is not { AssetKey: "MonsterHollowGolem", MaxHealth: 85, BaseAttack: 27 } ||
+                    TrueFinalBossCombatModel.SupportsAlly(body, train.Context, beforeSpawn: true))
+                    throw new InvalidOperationException("Hollow must gain 60 health exactly once after relic setup.");
+            }
+            else if (body is not { AssetKey: "MonsterDoubleEdgedBearer", BaseAttack: 10, MaxHealth: 1,
+                         EquipmentCards: [var equipment] } || body.Status("multistrike")?.Stacks != 1 ||
+                     body.Status("unit_grafted_equipment")?.Stacks != 1 ||
+                     train.Context!.FindCard(cardId)?.GraftedEquipmentCardId != equipment ||
+                     train.Context.FindCard(equipment)?.EquippedUnitId != body.Id)
+                throw new InvalidOperationException("Graft equipment must remain bound to the bearer.");
+            var exchange = BattleTurnModel.EndTurn(spawned);
+            if (exchange.State == null) throw new InvalidOperationException(exchange.UnsupportedReason);
+        }
         checkedShell = true;
     }
     if (!checkedShell) throw new InvalidOperationException("Missing top-floor Shattered Shell.");
     if (deployed.Count != 6) throw new InvalidOperationException("Expected six distinct opening units.");
-    Console.WriteLine("True final boss birth and all six opening units passed.");
+    Console.WriteLine("True final boss birth, opening units, linked combat spells and mid-battle summons passed.");
     return;
 }
 if (args.Length == 2 && args[0] == "--undo-winning-turn")

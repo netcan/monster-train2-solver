@@ -10,9 +10,9 @@ namespace MonsterTrain2Poju.Model
         // are calibrated alongside the baseline actors. Other callbacks and
         // relentless layouts retain their guards.
         internal static bool SupportsAlly(CombatUnit unit) => SupportsAlly(unit, null);
-        internal static bool SupportsAlly(CombatUnit unit, CombatContext? context)
+        internal static bool SupportsAlly(CombatUnit unit, CombatContext? context, bool beforeSpawn = false)
         {
-            if (SupportsSavageryAlly(unit, context)) return true;
+            if (SupportsSavageryAlly(unit, context, beforeSpawn)) return true;
             bool ordinary = SupportsOrdinaryAlly(unit, context);
             return unit.Team == CombatTeam.Player && !unit.IsPyre &&
             (unit.AssetKey == "TrainStewardBig" && unit.BaseAttack == 8 && unit.MaxHealth == 25 && unit.Size == 3 ||
@@ -105,7 +105,7 @@ namespace MonsterTrain2Poju.Model
             static (string, int, int) Key(CardUpgradeModifier m) => (m.DataId, m.Stats.Damage, m.Stats.Health);
         }
 
-        private static bool OldGrowthModifier(CardUpgradeModifier m) =>
+        private static bool GrowthOrEmptyModifier(CardUpgradeModifier m) =>
             m.ExternalInteractions.Count == 0 && m.Stats is { Damage: 0, Health: 0, Size: 0, Cost: 0, Heal: 0,
                 EquipmentLimit: 0, UpgradeSlotCount: 0, XCost: 0 } && m.Statuses.Count == 0 &&
             m.AbilityUpgrade == null && m.DamageBuff == 0 &&
@@ -117,33 +117,59 @@ namespace MonsterTrain2Poju.Model
             unit.EquipmentCards is [var id] &&
             context?.FindCard(id) is { DataId: "fa78eb5b-5475-4012-810b-961f72a0c76d",
                 MaskDescriptor.Definition.CardType: "Equipment", ExternalInteractions.Count: 0 } &&
-            unit.Modifiers?.Upgrades.Where(OldGrowthModifier).Select(m => m.AssetKey).ToArray()
+            unit.Modifiers?.Upgrades.Where(GrowthOrEmptyModifier).Select(m => m.AssetKey).ToArray()
                 is ["OldGrowth_Upgrade", ""] &&
             unit.Triggers.Count(t => t is { Kind: "OnHeal", FireCount: 1,
                 Effects: [{ Type: "CardEffectAdjustMaxHealth", Value: 10 }] }) == 1;
 
+        private static bool DoubleEdgedArms(CardUpgradeModifier upgrade) => upgrade is
+            { AssetKey: "DoubleEdgedArms_Upgrade", DataId: "dd3a1bf7-d7d7-4333-baa7-4d7f16f2c2d8",
+              Stats: { Damage: 10, Health: 0, Size: 0 }, Statuses: [{ Id: "multistrike", Stacks: 1, ParamInt: 2 }],
+              ExternalInteractions.Count: 0, AbilityUpgrade: null } && upgrade.TriggerUpgrades?.Count is not > 0;
+
+        private static bool GraftedBearer(CombatUnit unit, CombatContext? context)
+        {
+            const string arms = "c2689249-1886-423d-98d0-cd3857289b3e";
+            if (unit.AssetKey != "MonsterDoubleEdgedBearer" ||
+                unit.Modifiers?.Graft is not { Card.DataId: arms, Equipment.Upgrades: [var upgrade] } ||
+                !DoubleEdgedArms(upgrade) || context?.FindCard(unit.SpawnerCardId) is not
+                    { DataId: "eee797b2-ff2a-4d2d-9b23-d62a114388a5" } source) return false;
+            // The body enters the room before UnitGraftModel attaches the equipment.
+            if (unit.EquipmentCards.Count == 0)
+                return !unit.Modifiers.Upgrades.Any(DoubleEdgedArms) && unit.Status("unit_grafted_equipment") == null;
+            // The graft status is applied after equipment validation.
+            return unit.EquipmentCards is [var id] && source.GraftedEquipmentCardId == id &&
+                context.FindCard(id)?.DataId == arms && unit.Modifiers.Upgrades.Count(DoubleEdgedArms) == 1 &&
+                unit.Status("multistrike")?.Stacks == 1;
+        }
+
         // The Pyre Heart installs a temporary slay trigger on each monster.
         // Keep the source card and all triggers for the ordinary combat engine.
-        private static bool SupportsSavageryAlly(CombatUnit unit, CombatContext? context)
+        private static bool SupportsSavageryAlly(CombatUnit unit, CombatContext? context, bool beforeSpawn)
         {
             bool oldGrowth = HasOldGrowth(unit, context);
+            bool bearer = GraftedBearer(unit, context);
             if (unit.Team != CombatTeam.Player || unit.IsPyre || !unit.CanAttack || unit.EndsBattleOnDeath ||
-                unit.Ability != null && unit.AssetKey != "MonsterHarvestAttack" || unit.EquipmentCards.Count != 0 && !oldGrowth ||
+                unit.Ability != null && unit.AssetKey != "MonsterHarvestAttack" || unit.EquipmentCards.Count != 0 && !oldGrowth && !bearer ||
                 unit.Modifiers is not { SpawnerMatchesDefinition: true, IsClone: false } mods ||
                 context?.FindCard(unit.SpawnerCardId) is not { Temporary.Upgrades.Count: > 0 } card ||
                 card.Temporary.Upgrades[0].AssetKey != "PyreHeartSavagery_UpgradeData" ||
                 context.Relics?.Any(r => r.AssetKey == "PyreHeartSavagery_ArtifactData") != true ||
                 card.ExternalInteractions.Count != 0 || card.MaskDescriptor?.Definition is not
                     { CardType: "Monster", IsSpawner: true, HasSpawnData: true, CanAttack: true,
-                      AuthoredUnitAbility: false, EquipmentUnitAbility: false, AuthoredGraft: false } d ||
+                      AuthoredUnitAbility: false, EquipmentUnitAbility: false, AuthoredGraft: var graft } d || graft != bearer ||
                 d.DataId != card.DataId || d.BaseSize != unit.Size ||
                 d.UnmodifiedSpawnAttack is not int attack || d.UnmodifiedSpawnHealth is not int health ||
                 !MatchingChanges(mods, card) ||
-                mods.Upgrades.Any(m => !(oldGrowth && OldGrowthModifier(m)) && !CombatStatChange(m) && (!Numeric(m.Stats) || m.ExternalInteractions.Count != 0 ||
-                    m.AssetKey is not ("PyreHeartSavagery_BonusStats_UpgradeData" or "HealOnHarvestTrigger2"))))
+                !mods.Upgrades.All(m => CombatStatChange(m) ||
+                    oldGrowth && GrowthOrEmptyModifier(m) ||
+                    bearer && unit.EquipmentCards.Count == 1 &&
+                        (DoubleEdgedArms(m) || m.AssetKey == "" && GrowthOrEmptyModifier(m)) ||
+                    Numeric(m.Stats) && m.ExternalInteractions.Count == 0 &&
+                        m.AssetKey is "PyreHeartSavagery_BonusStats_UpgradeData" or "HealOnHarvestTrigger2"))
                 return false;
             long extraHealth = unit.MaxHealth - (long)CardModifierModel.UpgradedStat(health, "Health", true, card.Permanent)
-                - mods.Upgrades.Sum(m => (long)m.Stats.Health) - HollowSpawnHealth(unit);
+                - mods.Upgrades.Sum(m => (long)m.Stats.Health) - (beforeSpawn ? 0 : HollowSpawnHealth(unit));
             if (oldGrowth ? extraHealth < 10 || extraHealth % 10 != 0 : extraHealth != 0) return false;
             // Growth is reflected in the permanent card after live kills, but
             // temporary combat previews only update the actor.
@@ -186,6 +212,7 @@ namespace MonsterTrain2Poju.Model
                         ("OnUnitAbilityUnavailable", "CardEffectRemoveStatusEffect") or
                         ("OnAnyUnitDeathOnFloor", "CardEffectAddTempCardUpgradeToUnits"))) &&
                 unit.Statuses.All(s => s.Id is "buff" or "unit_ability" or "unit_ability_available" or "ephemeral" or "titanite" or "multistrike" or "ambush" or "sweep" or "corruption" or "stealth" ||
+                    bearer && s is { Id: "unit_grafted_equipment", Stacks: 1 } ||
                     s is { Id: "regen", ParamInt: 1, RemoveStackAtEnd: true, Stacks: > 0, Stackable: true } ||
                     CapturedBattleStatus(unit, s, context));
         }
@@ -259,7 +286,7 @@ namespace MonsterTrain2Poju.Model
         }
 
         internal static bool Supports(RoomCombatState room) => Supports(room, maximumPreview: false);
-        internal static bool Supports(RoomCombatState room, bool maximumPreview)
+        internal static bool Supports(RoomCombatState room, bool maximumPreview, int? beforeSpawnId = null)
         {
             LifeLinkContext? links = room.Context?.LifeLinks;
             EnchantmentWorld? world = room.Context?.Enchantments;
@@ -279,7 +306,7 @@ namespace MonsterTrain2Poju.Model
                         interaction == "Outer train boss" && floor.Units.Any(unit => unit.AssetKey == "Boss_Level9_Entropy_Top_V2")))).Any()) return false;
             CombatUnit[] units = world.Rooms.SelectMany(floor => floor.Units).ToArray();
             int livingPyres = units.Count(unit => unit.IsPyre && unit.Health > 0);
-            if (units.Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && !SupportsAlly(unit, room.Context)) ||
+            if (units.Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && !SupportsAlly(unit, room.Context, unit.Id == beforeSpawnId)) ||
                 livingPyres > 1 || !room.Preview && livingPyres != 1)
                 return false;
             string[] assets = { "Boss_Level9_Dominion_V2", "Boss_Level9_Savagery_V2", "Boss_Level9_Entropy_Bot_V2",
