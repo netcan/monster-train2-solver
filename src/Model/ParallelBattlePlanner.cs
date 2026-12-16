@@ -83,7 +83,9 @@ namespace MonsterTrain2Poju.Model
             };
 
             int formationNodes = 0;
-            var formation = openingDeployment && count >= 3
+            bool midBattle = options.SearchToBattleEnd && options.AllowShorterHorizon && source.Spawn.Turn > 0 &&
+                !source.Spawn.Looping && source.Spawn.Phase < source.Spawn.Waves.Count;
+            var formation = (openingDeployment || midBattle) && count >= 3
                 ? SweepFormationSearch.TryPlan(source, options, count, watch, cancellationToken, out formationNodes) : null;
             if (formation != null) reportWin?.Invoke(formation);
             int remainingNodes = options.MaxNodes - formationNodes;

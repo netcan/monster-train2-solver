@@ -31,6 +31,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Upgraded ability preview triggered a new search.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --undo-winning-turn tests/fixtures/advisor/continuations/undo-winning-turn.mt2f
     if ($LASTEXITCODE -ne 0) { throw 'Undo victory recovery failed.' }
+    dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --mid-battle-sweep tests/fixtures/advisor/continuations/undo-winning-turn.mt2f
+    if ($LASTEXITCODE -ne 0) { throw 'Mid-battle sweep search failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --sweep-formation tests/fixtures/planning/search/fragile-rank-ten.mt2f
     if ($LASTEXITCODE -ne 0) { throw 'Sweep formation search failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --fragile-trial-rank-ten-only tests/fixtures/planning/search/fragile-rank-ten.mt2f

@@ -45,10 +45,12 @@ if (args.Length == 2 && args[0] == "--undo-winning-turn")
     Console.WriteLine("UNDO PASS 61 verified steps, no additional search.");
     return;
 }
-if (args.Length == 2 && args[0] == "--sweep-formation")
+if (args.Length == 2 && args[0] is "--sweep-formation" or "--mid-battle-sweep")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);
-    var opening = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    // Read only the live snapshot. No original plan or undo cache is available to the search.
+    bool midBattle = args[0] == "--mid-battle-sweep";
+    var opening = fixture.RootElement.GetProperty(midBattle ? "Undo" : "Root").Deserialize<BattleTurnState>()!;
     using var formationKeys = new BattleStateKeys();
     string before = formationKeys.Key(opening);
     var shortBudget = new BattlePlannerOptions(12288, timeLimit: TimeSpan.FromSeconds(10),
@@ -61,6 +63,9 @@ if (args.Length == 2 && args[0] == "--sweep-formation")
     var plan = SweepFormationSearch.TryPlan(opening, options, 6, System.Diagnostics.Stopwatch.StartNew(),
         default, out int spent) ?? throw new InvalidOperationException("Missing sweep formation win.");
     BattleAdviceSession.Verify(opening, plan);
+    if (midBattle && (opening.Spawn.Turn != 2 ||
+        plan.State.Spawn.Train.Rooms.SelectMany(r => r.Units).Single(u => u.IsPyre).Health < 20))
+        throw new InvalidOperationException("Mid-battle search lost the verified survival bound.");
     if (plan.Outcome != RoomOutcome.BattleWon || plan.UsedShorterHorizon || spent > options.MaxNodes / 2 ||
         before != formationKeys.Key(opening))
         throw new InvalidOperationException("Invalid sweep formation search result or budget.");

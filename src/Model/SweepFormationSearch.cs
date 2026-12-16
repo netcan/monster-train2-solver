@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 
 namespace MonsterTrain2Poju.Model
 {
-    // Explore whole turns when a draw upgrade can turn a fragile sweeper into a carry.
+    // Explore whole turns from deployment or an existing sweep formation.
     internal static class SweepFormationSearch
     {
         private sealed class Route
@@ -46,18 +46,24 @@ namespace MonsterTrain2Poju.Model
             spent = 0;
             var context = root.Spawn.Train.Context;
             var rules = root.PlayRules;
+            bool deployment = root.Spawn.Turn == 0;
             if (context == null || rules == null || options.MaxNodes < 8192 || options.TimeLimit.TotalSeconds < 20 ||
                 cancellation.IsCancellationRequested ||
-                !root.Spawn.Waves.Take(2).SelectMany(w => w.Candidates).SelectMany(g => g.Units)
+                !(root.Spawn.Waves.Take(2).SelectMany(w => w.Candidates).SelectMany(g => g.Units)
                     .Any(enemy => enemy.Unit.Status("sweep") != null) ||
-                !context.Cards.Draw.Any(token => rules.Cards.Any(c => c.DataId == token.DataId &&
+                    !deployment && root.Spawn.Train.Rooms.SelectMany(r => r.Units)
+                        .Any(u => u.Team == CombatTeam.Enemy && u.Status("sweep") != null)) ||
+                deployment && !context.Cards.Draw.Any(token => rules.Cards.Any(c => c.DataId == token.DataId &&
                     c.Effects.Any(e => e.Type == "ScheduleNextDrawUpgrade") && c.Effects.Any(e => e.Type == "DrawType"))))
                 return null;
             var floors = rules.Rooms.Where(r => r.Enabled && !r.IsPyre && !r.SummonBlocked).Select(r => r.RoomIndex).OrderBy(x => x).ToArray();
             var units = context.Cards.Hand.Select(token => (token.InstanceId,
                 Unit: rules.Cards.FirstOrDefault(c => c.DataId == token.DataId)?.SpawnUnit))
-                .Where(x => x.Unit != null).Select(x => (x.InstanceId, Unit: x.Unit!)).ToList();
-            if (floors.Length < 3 || !units.Any(x => x.Unit.Status("sweep") != null)) return null;
+                .Where(x => x.Unit != null).Select(x => (x.InstanceId, Unit: x.Unit!));
+            if (floors.Length < 3) return null;
+            if (deployment ? !units.Any(x => x.Unit.Status("sweep") != null) :
+                !root.Spawn.Train.Rooms.SelectMany(r => r.Units).Any(u => u.Team == CombatTeam.Player &&
+                    !u.IsPyre && u.Health > 0 && u.Status("sweep") != null)) return null;
             int middle = floors[floors.Length / 2];
             var deadline = TimeSpan.FromTicks(options.TimeLimit.Ticks * 4 / 5);
             int nodes = 0, limit = options.MaxNodes / 2;
@@ -65,29 +71,34 @@ namespace MonsterTrain2Poju.Model
             bool Charge() => !Stop() && Interlocked.Increment(ref nodes) <= limit;
             var start = new Route(root, new List<BattleSearchStep>());
             // Put retaliation behind the champion, multi-hit damage below, and blockers above.
-            foreach (var item in units.Where(x => x.Unit.Status("sweep") == null || x.Unit.Modifiers?.IsChampion == true).Select(x =>
+            if (deployment)
             {
-                bool spikes = x.Unit.Triggers.Any(t => t.Kind == "OnHeal" && t.Effects.Any(e =>
-                    e.Action?.Statuses.Any(s => s.Id == "spikes") == true));
-                bool champion = x.Unit.Modifiers?.IsChampion == true;
-                int order = spikes ? 0 : champion ? 3 : x.Unit.Attacks > 1 ? 1 : x.Unit.Health >= 25 ? 2 : 4;
-                return (x.InstanceId, order, floor: spikes || champion ? middle : order == 1 ? floors[0] : floors.Last());
-            }).OrderBy(x => x.order))
-            {
-                if (!Charge() || start.Steps.Count >= options.MaxActionsPerTurn || start.Steps.Count >= options.MaxSteps) break;
-                var action = new PlayCardAction(item.InstanceId, item.floor, 0);
-                var play = BattleActionModel.PlayCard(start.State, action);
-                if (play.State == null) continue;
-                start.Steps.Add(new BattleSearchStep(action, false));
-                start.State = play.State;
-                if (play.Outcome != RoomOutcome.Exchanged) { spent = nodes; return null; }
+                foreach (var item in units.Where(x => x.Unit.Status("sweep") == null).Select(x =>
+                {
+                    bool spikes = x.Unit.Triggers.Any(t => t.Kind == "OnHeal" && t.Effects.Any(e =>
+                        e.Action?.Statuses.Any(s => s.Id == "spikes") == true));
+                    bool champion = x.Unit.Modifiers?.IsChampion == true;
+                    int order = spikes ? 0 : champion ? 3 : x.Unit.Attacks > 1 ? 1 : x.Unit.Health >= 25 ? 2 : 4;
+                    return (x.InstanceId, order, floor: spikes || champion ? middle : order == 1 ? floors[0] : floors.Last());
+                }).OrderBy(x => x.order))
+                {
+                    if (!Charge() || start.Steps.Count >= options.MaxActionsPerTurn || start.Steps.Count >= options.MaxSteps) break;
+                    var action = new PlayCardAction(item.InstanceId, item.floor, 0);
+                    var play = BattleActionModel.PlayCard(start.State, action);
+                    if (play.State == null) continue;
+                    start.Steps.Add(new BattleSearchStep(action, false));
+                    start.State = play.State;
+                    if (play.Outcome != RoomOutcome.Exchanged) { spent = nodes; return null; }
+                }
             }
             var pool = new[] { start };
             var parallel = new ParallelOptions { MaxDegreeOfParallelism = workers };
-            for (int turn = 0; turn < options.MaxSteps && !Stop(); turn++)
+            for (int depth = 0; depth < options.MaxSteps && !Stop(); depth++)
             {
-                // Spend most samples on the initial draw and the equipment follow-up.
-                int samples = turn == 0 ? 1 : turn == 1 ? 64 : turn == 2 ? 96 : 24;
+                int turn = root.Spawn.Turn + depth;
+                // A live formation has already committed its opening. Spread samples
+                // over subsequent waves instead of repeating the opening draw budget.
+                int samples = !deployment ? 32 : turn == 0 ? 1 : turn == 1 ? 64 : turn == 2 ? 96 : 24;
                 var routes = new Route?[samples];
                 Parallel.For(0, samples, parallel, i =>
                 {
