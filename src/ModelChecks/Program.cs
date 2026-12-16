@@ -1,6 +1,27 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
 using MonsterTrain2Poju.Fixtures;
+if (args.Length == 2 && args[0] == "--discount-juice-pseudoscience")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var opening = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    var context = opening.Spawn.Train.Context!;
+    var spell = opening.PlayRules!.Cards.Single(card => card.AssetKey == "Pseudoscience");
+    var statuses = spell.Effects.Single().Statuses;
+    if (context.FindCard(27)?.DataId != spell.DataId ||
+        !statuses.Select(s => (s.Id, s.Stacks)).SequenceEqual(new[] { ("lifesteal", 2), ("undying", 1), ("spikes", 6) }))
+        throw new InvalidOperationException("Unexpected Pseudoscience definition.");
+    foreach (var status in statuses)
+    {
+        var scaled = StatusScalingModel.Apply(context, 27, CombatTeam.Player, status.Id, status.Stacks);
+        if (!scaled.Supported || scaled.Stacks != 2 * status.Stacks)
+            throw new InvalidOperationException(scaled.UnsupportedReason ?? status.Id);
+    }
+    var result = BattleTurnModel.EndTurn(opening);
+    if (result.State == null) throw new InvalidOperationException(result.UnsupportedReason);
+    Console.WriteLine("Discounted Juice Pseudoscience passed.");
+    return;
+}
 if (args.Length == 2 && args[0] == "--revenge-harvest-trial")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);
