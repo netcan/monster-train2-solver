@@ -1,6 +1,28 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
 using MonsterTrain2Poju.Fixtures;
+if (args.Length == 2 && args[0] == "--sweep-formation")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var opening = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    using var formationKeys = new BattleStateKeys();
+    string before = formationKeys.Key(opening);
+    var shortBudget = new BattlePlannerOptions(12288, timeLimit: TimeSpan.FromSeconds(10),
+        allowShorterHorizon: true, searchToBattleEnd: true);
+    if (SweepFormationSearch.TryPlan(opening, shortBudget, 6, System.Diagnostics.Stopwatch.StartNew(),
+        default, out int shortNodes) != null || shortNodes != 0)
+        throw new InvalidOperationException("Short searches must keep their original budget.");
+    var options = new BattlePlannerOptions(12288, 3, 8, timeLimit: TimeSpan.FromSeconds(120),
+        allowShorterHorizon: true, searchToBattleEnd: true);
+    var plan = SweepFormationSearch.TryPlan(opening, options, 6, System.Diagnostics.Stopwatch.StartNew(),
+        default, out int spent) ?? throw new InvalidOperationException("Missing sweep formation win.");
+    BattleAdviceSession.Verify(opening, plan);
+    if (plan.Outcome != RoomOutcome.BattleWon || plan.UsedShorterHorizon || spent > options.MaxNodes / 2 ||
+        before != formationKeys.Key(opening))
+        throw new InvalidOperationException("Invalid sweep formation search result or budget.");
+    Console.WriteLine($"Sweep formation passed, {plan.Steps.Count} steps in {spent} nodes, {plan.Elapsed}.");
+    return;
+}
 if (args.Length == 2 && args[0] == "--discount-juice-pseudoscience")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

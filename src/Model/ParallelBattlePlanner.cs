@@ -82,6 +82,11 @@ namespace MonsterTrain2Poju.Model
                 onWinningIncumbent(candidate);
             };
 
+            int formationNodes = 0;
+            var formation = openingDeployment && count >= 3
+                ? SweepFormationSearch.TryPlan(source, options, count, watch, cancellationToken, out formationNodes) : null;
+            if (formation != null) reportWin?.Invoke(formation);
+            int remainingNodes = options.MaxNodes - formationNodes;
             void Run(int index)
             {
                 Thread thread = Thread.CurrentThread;
@@ -90,7 +95,7 @@ namespace MonsterTrain2Poju.Model
                 {
                     thread.Priority = ThreadPriority.BelowNormal;
                     TimeSpan remaining = options.TimeLimit - watch.Elapsed;
-                    int workerNodes = options.MaxNodes / count + (index < options.MaxNodes % count ? 1 : 0);
+                    int workerNodes = remainingNodes / count + (index < remainingNodes % count ? 1 : 0);
 
                     if (index == 1 && exploreTerminalRoutes)
                     {
@@ -263,13 +268,13 @@ namespace MonsterTrain2Poju.Model
             }
             Exception[] failures = errors.Where(error => error != null).Cast<Exception>().ToArray();
             if (failures.Length > 0) throw new AggregateException("Background battle search failed.", failures);
-            BattlePlanResult best = SelectBest(results);
+            BattlePlanResult best = SelectBest(formation == null ? results : results.Append(formation).ToArray());
             double? policyBaseline = best.UsedShorterHorizon ? null :
                 best.PolicyBaselineScore ?? results
                     .Where(result => result.PolicyBaselineScore.HasValue && best.Score <= result.PolicyBaselineScore.Value)
                     .Select(result => result.PolicyBaselineScore).Min();
             return new BattlePlanResult(best.State, best.Outcome, best.Steps, best.Score, best.TurnsCompleted,
-                results.Sum(result => result.ExpandedNodes), results.Sum(result => result.DuplicateStates),
+                formationNodes + results.Sum(result => result.ExpandedNodes), results.Sum(result => result.DuplicateStates),
                 results.Sum(result => result.BeamPruned), watch.Elapsed,
                 results.Any(result => result.TimedOut), cancellationToken.IsCancellationRequested || results.Any(result => result.Cancelled),
                 results.Any(result => result.ReachedNodeLimit), results.Any(result => result.ReachedActionLimit),
