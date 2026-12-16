@@ -86,14 +86,51 @@ namespace MonsterTrain2Poju.Model
             unit.Triggers.Where(t => t.Kind == "OnSpawn").ToArray() is
                 [{ FireCount: 1, Effects: [{ Type: "CardEffectAdjustMaxHealth", Value: 60 }] }] ? 60 : 0;
 
+        private static bool CombatStatChange(CardUpgradeModifier change) =>
+            change.ExternalInteractions.Count == 0 && change.Statuses.Count == 0 &&
+            change.TriggerUpgrades?.Count is not > 0 && change.AbilityUpgrade == null &&
+            change.Stats is { Cost: 0, Heal: 0, Size: 0, XCost: 0, EquipmentLimit: 0, UpgradeSlotCount: 0 } &&
+            (change is { AssetKey: "AwokenTradeHealthForAttackBuff", DataId: "8ddbb352-06df-41c0-b8cc-d6653d9104fe",
+                Stats: { Damage: 12, Health: -2 } } ||
+             change is { AssetKey: "", DataId: "", Lifecycle: not null } &&
+                change.Stats.Damage != 0 && (long)change.Stats.Damage + change.Stats.Health == 0);
+
+        private static bool MatchingChanges(UnitModifiers mods, CardInstanceState card)
+        {
+            if (card.Temporary.Upgrades.Count == 1) return !mods.Upgrades.Any(CombatStatChange);
+            var changes = card.Temporary.Upgrades.Skip(1);
+            return changes.All(CombatStatChange) && changes.Select(Key)
+                .SequenceEqual(mods.Upgrades.Where(CombatStatChange).Select(Key));
+
+            static (string, int, int) Key(CardUpgradeModifier m) => (m.DataId, m.Stats.Damage, m.Stats.Health);
+        }
+
+        private static bool OldGrowthModifier(CardUpgradeModifier m) =>
+            m.ExternalInteractions.Count == 0 && m.Stats is { Damage: 0, Health: 0, Size: 0, Cost: 0, Heal: 0,
+                EquipmentLimit: 0, UpgradeSlotCount: 0, XCost: 0 } && m.Statuses.Count == 0 &&
+            m.AbilityUpgrade == null && m.DamageBuff == 0 &&
+            (m is { AssetKey: "OldGrowth_Upgrade", DataId: "a0229e77-8a5d-4326-8308-ae9ae32af1bb",
+                UnhealedHealth: 10, TriggerUpgrades.Count: 1 } ||
+             m is { AssetKey: "", DataId: "", UnhealedHealth: 0 } && m.TriggerUpgrades?.Count is not > 0);
+
+        private static bool HasOldGrowth(CombatUnit unit, CombatContext? context) =>
+            unit.EquipmentCards is [var id] &&
+            context?.FindCard(id) is { DataId: "fa78eb5b-5475-4012-810b-961f72a0c76d",
+                MaskDescriptor.Definition.CardType: "Equipment", ExternalInteractions.Count: 0 } &&
+            unit.Modifiers?.Upgrades.Where(OldGrowthModifier).Select(m => m.AssetKey).ToArray()
+                is ["OldGrowth_Upgrade", ""] &&
+            unit.Triggers.Count(t => t is { Kind: "OnHeal", FireCount: 1,
+                Effects: [{ Type: "CardEffectAdjustMaxHealth", Value: 10 }] }) == 1;
+
         // The Pyre Heart installs a temporary slay trigger on each monster.
         // Keep the source card and all triggers for the ordinary combat engine.
         private static bool SupportsSavageryAlly(CombatUnit unit, CombatContext? context)
         {
+            bool oldGrowth = HasOldGrowth(unit, context);
             if (unit.Team != CombatTeam.Player || unit.IsPyre || !unit.CanAttack || unit.EndsBattleOnDeath ||
-                unit.Ability != null && unit.AssetKey != "MonsterHarvestAttack" || unit.EquipmentCards.Count != 0 ||
+                unit.Ability != null && unit.AssetKey != "MonsterHarvestAttack" || unit.EquipmentCards.Count != 0 && !oldGrowth ||
                 unit.Modifiers is not { SpawnerMatchesDefinition: true, IsClone: false } mods ||
-                context?.FindCard(unit.SpawnerCardId) is not { Temporary.Upgrades.Count: 1 } card ||
+                context?.FindCard(unit.SpawnerCardId) is not { Temporary.Upgrades.Count: > 0 } card ||
                 card.Temporary.Upgrades[0].AssetKey != "PyreHeartSavagery_UpgradeData" ||
                 context.Relics?.Any(r => r.AssetKey == "PyreHeartSavagery_ArtifactData") != true ||
                 card.ExternalInteractions.Count != 0 || card.MaskDescriptor?.Definition is not
@@ -101,17 +138,19 @@ namespace MonsterTrain2Poju.Model
                       AuthoredUnitAbility: false, EquipmentUnitAbility: false, AuthoredGraft: false } d ||
                 d.DataId != card.DataId || d.BaseSize != unit.Size ||
                 d.UnmodifiedSpawnAttack is not int attack || d.UnmodifiedSpawnHealth is not int health ||
-                mods.Upgrades.Any(m => !Numeric(m.Stats) || m.ExternalInteractions.Count != 0 ||
-                    m.AssetKey is not ("PyreHeartSavagery_BonusStats_UpgradeData" or "HealOnHarvestTrigger2")) ||
-                CardModifierModel.UpgradedStat(health, "Health", true, card.Permanent) +
-                    mods.Upgrades.Sum(m => (long)m.Stats.Health) + HollowSpawnHealth(unit) != unit.MaxHealth)
+                !MatchingChanges(mods, card) ||
+                mods.Upgrades.Any(m => !(oldGrowth && OldGrowthModifier(m)) && !CombatStatChange(m) && (!Numeric(m.Stats) || m.ExternalInteractions.Count != 0 ||
+                    m.AssetKey is not ("PyreHeartSavagery_BonusStats_UpgradeData" or "HealOnHarvestTrigger2"))))
                 return false;
+            long extraHealth = unit.MaxHealth - (long)CardModifierModel.UpgradedStat(health, "Health", true, card.Permanent)
+                - mods.Upgrades.Sum(m => (long)m.Stats.Health) - HollowSpawnHealth(unit);
+            if (oldGrowth ? extraHealth < 10 || extraHealth % 10 != 0 : extraHealth != 0) return false;
             // Growth is reflected in the permanent card after live kills, but
             // temporary combat previews only update the actor.
             long damage = CardModifierModel.UpgradedStat(attack, "Damage", true, card.Permanent);
             long growth = mods.Upgrades.Sum(m => (long)m.Stats.Damage);
             if (damage + growth != unit.BaseAttack && damage + mods.Upgrades
-                .Where(m => m.AssetKey == "HealOnHarvestTrigger2").Sum(m => (long)m.Stats.Damage) != unit.BaseAttack)
+                .Where(m => m.AssetKey != "PyreHeartSavagery_BonusStats_UpgradeData").Sum(m => (long)m.Stats.Damage) != unit.BaseAttack)
             {
                 // A preview can add more kills after the same actor already
                 // grew in live combat. Only the current spawn's last permanent
@@ -130,6 +169,7 @@ namespace MonsterTrain2Poju.Model
                     t.Kind == "OnAttacking" && e.Type == "CardEffectAddStatusEffect" ||
                     t.Kind == "OnEquipmentAdded" && e.Type == "CardEffectHeal" &&
                         context.Relics.Any(r => r.AssetKey == "SurgeonsStitcher" && !TrueFinalBossSpawningModel.UnsupportedRelic(r)) ||
+                    oldGrowth && t.Kind == "OnHeal" && e.Type == "CardEffectAdjustMaxHealth" && e.Value == 10 ||
                     (unit.AssetKey, t.Kind, e.Type) is
                         ("MonsterChampionAwokenHollow", "OnHeal", "CardEffectDamage") or
                         ("MonsterHollowGolem" or "MonsterIronMaiden", "OnSpawn", "CardEffectAdjustMaxHealth") or
@@ -146,6 +186,7 @@ namespace MonsterTrain2Poju.Model
                         ("OnUnitAbilityUnavailable", "CardEffectRemoveStatusEffect") or
                         ("OnAnyUnitDeathOnFloor", "CardEffectAddTempCardUpgradeToUnits"))) &&
                 unit.Statuses.All(s => s.Id is "buff" or "unit_ability" or "unit_ability_available" or "ephemeral" or "titanite" or "multistrike" or "ambush" or "sweep" or "corruption" or "stealth" ||
+                    s is { Id: "regen", ParamInt: 1, RemoveStackAtEnd: true, Stacks: > 0, Stackable: true } ||
                     CapturedBattleStatus(unit, s, context));
         }
 

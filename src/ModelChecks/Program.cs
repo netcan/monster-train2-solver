@@ -10,6 +10,7 @@ if (args.Length == 2 && args[0] == "--true-final-rank-ten-relics")
         throw new InvalidOperationException(first.UnsupportedReason ?? "Expected true final boss birth.");
     var next = BattleTurnModel.EndTurn(first.State);
     if (next.State == null) throw new InvalidOperationException(next.UnsupportedReason);
+    var checkedShell = false;
     var deployed = new HashSet<string>();
     foreach (var action in BattleActionModel.EnumerateSupportedPlays(opening))
     {
@@ -20,7 +21,24 @@ if (args.Length == 2 && args[0] == "--true-final-rank-ten-relics")
         var born = BattleTurnModel.EndTurn(played);
         if (born.State?.Spawn.TrueFinalBoss == null)
             throw new InvalidOperationException(ally.AssetKey + " " + born.UnsupportedReason);
+        if (ally.AssetKey != "ShatteredShell" || action.RoomIndex != 2) continue;
+        var turn = born.State;
+        var plays = BattleActionModel.EnumerateSupportedPlays(turn);
+        foreach (var (id, attack, health) in new[] { (14, 70, 10), (15, 10, 70), (18, 82, 8), (22, 70, 30) })
+        {
+            var play = plays.Single(a => a.CardInstanceId == id && a.TargetUnitId == ally.Id);
+            var result = BattleActionModel.PlayCard(turn, play).State!;
+            var target = result.Spawn.Train.Rooms[2].Units.Single(u => u.Id == ally.Id);
+            if (target.BaseAttack != attack || target.MaxHealth != health ||
+                id == 14 && target.Status("regen") == null ||
+                id == 22 && !target.EquipmentCards.Contains(id))
+                throw new InvalidOperationException($"Unexpected linked combat stats after card {id}.");
+            var exchange = BattleTurnModel.EndTurn(result);
+            if (exchange.State == null) throw new InvalidOperationException(exchange.UnsupportedReason);
+        }
+        checkedShell = true;
     }
+    if (!checkedShell) throw new InvalidOperationException("Missing top-floor Shattered Shell.");
     if (deployed.Count != 6) throw new InvalidOperationException("Expected six distinct opening units.");
     Console.WriteLine("True final boss birth and all six opening units passed.");
     return;
