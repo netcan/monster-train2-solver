@@ -121,6 +121,16 @@ namespace MonsterTrain2Poju.Model
         private readonly int? endlessActionFloor;
         private readonly object preparationOwner = new object();
         private VerifiedAdviceContinuation? continuation;
+        public BattleAdvice? WinningTurnStart { get; private set; }
+        private BattleAdvice? pendingUndo;
+
+        private void RememberWin(BattleAdvice advice)
+        {
+            if (advice.CurrentActionOnly || advice.Continuation?.IsWinning != true) return;
+            if (WinningTurnStart == null || WinningTurnStart.Root.Spawn.Turn != advice.Root.Spawn.Turn ||
+                WinningTurnStart.RootKey == advice.RootKey && Pyre(advice.Plan.State) > Pyre(WinningTurnStart.Plan.State))
+                WinningTurnStart = advice;
+        }
         private Task<BattleAdvice>? worker;
         private BattleAdvice? workerProgressive;
         private readonly bool refineWholeBattleTurns;
@@ -251,13 +261,14 @@ namespace MonsterTrain2Poju.Model
             return Task.Run(() => new PreparedBattleObservation(state, previous, previousKey, owner, version, requestedAt));
         }
 
-        public void Observe(PreparedBattleObservation observation, TimeSpan captureElapsed = default)
+        public void Observe(PreparedBattleObservation observation, TimeSpan captureElapsed = default, BattleAdvice? undo = null)
         {
             if (observation == null) throw new ArgumentNullException(nameof(observation));
             if (!ReferenceEquals(observation.Owner, preparationOwner))
                 throw new InvalidOperationException("Prepared observation belongs to another advice session.");
             if (observationVersion != observation.Version || !ReferenceEquals(observed, observation.Previous))
                 throw new InvalidOperationException("Prepared observation belongs to an obsolete root.");
+            if (undo != null && undo.Root.Spawn.Turn == observation.Root.Spawn.Turn) pendingUndo = undo;
             Observe(observation.Root, observation.RootKey, captureElapsed, observation.SameBattle, observation.ResponseElapsed, keyPrepared: true);
         }
 
@@ -312,7 +323,8 @@ namespace MonsterTrain2Poju.Model
         {
             if (disposed) return;
             observationVersion++;
-            if (!preserveContinuation) { continuation = null; reusable = null; reuseObservations.Clear(); }
+            pendingUndo = null;
+            if (!preserveContinuation) { continuation = null; reusable = null; WinningTurnStart = null; reuseObservations.Clear(); }
             else if (Current is { CurrentActionOnly: false }) reusable = Current;
             else RetainProgressive();
             if (reusable == null && continuation == null) reuseObservations.Clear();
@@ -331,7 +343,7 @@ namespace MonsterTrain2Poju.Model
                 if (workerGeneration == generation && currentKey != null && workerRootKey == currentKey)
                 {
                     BattleAdvice? live = Volatile.Read(ref workerProgressive);
-                    if (live != null && live.RootKey == currentKey) Progressive = live;
+                    if (live != null && live.RootKey == currentKey) { Progressive = live; RememberWin(live); }
                 }
             }
             if (worker != null && worker.IsCompleted)
@@ -344,6 +356,7 @@ namespace MonsterTrain2Poju.Model
                         if (advice.RootKey == currentKey)
                         {
                             Current = advice;
+                            RememberWin(advice);
                             Progressive = null;
                             reusable = advice.CurrentActionOnly ? null : advice;
                             continuation = advice.Continuation;
@@ -389,6 +402,8 @@ namespace MonsterTrain2Poju.Model
                 TimeSpan captureElapsed = pendingCaptureElapsed;
                 TimeSpan preparationElapsed = pendingPreparationElapsed;
                 VerifiedAdviceContinuation? retained = continuation;
+                var undo = pendingUndo;
+                pendingUndo = null;
                 BattleAdvice? candidate = reusable;
                 var observations = candidate == null ? Array.Empty<SelectionAdviceReuse.Observation>() : reuseObservations.ToArray();
                 workerObservationCount = observations.Length;
@@ -415,13 +430,14 @@ namespace MonsterTrain2Poju.Model
                             throw new InvalidOperationException(retained == null ? "Captured state differs from its full-state key." :
                                 "Captured state differs from the retained continuation.");
                     }
-                    VerifiedAdviceContinuation? matched = null;
+                    VerifiedAdviceContinuation? matched = undo != null && retainPlans
+                        ? UndoAdviceReplay.TryRestore(undo, root, key, token) : null;
                     bool reusedSelection = false;
                     bool keepSelectionCache = false;
                     bool exhaustedTurn = candidate != null && ConsumedFinalTurn(candidate, root);
 
                     // 1. O(1) exact full-root and cached-selection checks (zero hashing, zero IPC).
-                    if (retained != null)
+                    if (matched == null && retained != null)
                         matched = retained.TryMatchExactFullRoot(root, key, observations);
                     if (matched == null && candidate != null && !exhaustedTurn)
                     {

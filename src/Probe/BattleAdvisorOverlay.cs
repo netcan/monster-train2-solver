@@ -23,6 +23,7 @@ namespace MonsterTrain2Poju.Probe
         internal static BattleAdvisorOverlay? Active { get; private set; }
         private readonly ManualLogSource log;
         private readonly BattleAdviceSession session;
+        private BattleAdvice? undoWin;
         private readonly PersistentDotNetPlanner? dotNetPlanner;
         private readonly int horizon;
         private int timeLimitMs;
@@ -692,7 +693,8 @@ namespace MonsterTrain2Poju.Probe
                         if (PreparationThreadId == MainThreadId)
                             throw new InvalidOperationException("Snapshot preparation ran on the native main thread.");
                         LastPreparationMs = prepared.Elapsed.TotalMilliseconds; PreparedObservations++;
-                        session.Observe(prepared, preparationCaptureElapsed);
+                        session.Observe(prepared, preparationCaptureElapsed, undoWin);
+                        undoWin = null;
                         bool viewChanged = browseOnly && !preparationObservation.Equals(currentObservation);
                         // This view event happened after the prepared snapshot,
                         // even when an older worker already recorded that room.
@@ -1348,9 +1350,20 @@ namespace MonsterTrain2Poju.Probe
             }
         }
         [HarmonyPatch(typeof(SaveManager), nameof(SaveManager.UndoTurn))]
-        private static class UndoPatch { private static void Prefix() { NativeAction(false, "undo"); if (Active != null) Active.manualBattleKey = null; } }
+        private static class UndoPatch
+        {
+            private static void Prefix()
+            {
+                if (Active != null)
+                {
+                    Active.undoWin = Active.session.WinningTurnStart;
+                    Active.manualBattleKey = null;
+                }
+                NativeAction(false, "undo");
+            }
+        }
         [HarmonyPatch(typeof(SaveManager), nameof(SaveManager.RestartBattle))]
-        private static class RestartPatch { private static void Prefix() { NativeAction(false, "restart"); if (Active != null) Active.manualBattleKey = null; } }
+        private static class RestartPatch { private static void Prefix() { NativeAction(false, "restart"); if (Active != null) { Active.manualBattleKey = null; Active.undoWin = null; } } }
         [HarmonyPatch]
         private static class MutationPatch
         {

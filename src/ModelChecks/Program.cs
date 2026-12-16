@@ -1,6 +1,50 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
 using MonsterTrain2Poju.Fixtures;
+if (args.Length == 2 && args[0] == "--undo-winning-turn")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var opening = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    var restored = fixture.RootElement.GetProperty("Undo").Deserialize<BattleTurnState>()!;
+    var line = fixture.RootElement.GetProperty("Actions").Deserialize<PlayCardAction?[]>()!
+        .Select(a => new BattleSearchStep(a, a == null)).ToArray();
+    var start = BattlePlannerChecks.Replay(opening, line.Take(14).ToArray(), out _);
+    var suffix = line.Skip(14).ToArray();
+    var final = BattlePlannerChecks.Replay(start, suffix, out var outcome);
+    var winning = new BattlePlanResult(final, outcome, suffix, BattlePlanner.Evaluate(final, outcome),
+        suffix.Count(s => s.IsEndTurn), 1, 0, 0, TimeSpan.Zero, false, false, false, false, true,
+        Array.Empty<UnsupportedActionAttempt>(), null, searchedToBattleEnd: true);
+    using var session = new BattleAdviceSession((_, _) => winning);
+    void ObserveUndo(BattleTurnState state, BattleAdvice? anchor = null)
+    {
+        session.Observe(session.PrepareObservationAsync(state).GetAwaiter().GetResult(), undo: anchor);
+        if (!SpinWait.SpinUntil(() => { session.Poll(); return session.Status != BattleAdviceStatus.Planning; }, 30000)
+            || session.Current == null) throw new InvalidOperationException(session.Error ?? "Undo replay timed out.");
+    }
+    ObserveUndo(start);
+    var played = BattleActionModel.PlayCard(start, suffix[0].Action!).State!;
+    session.InvalidateForInput();
+    ObserveUndo(played);
+    var anchor = session.WinningTurnStart ?? throw new InvalidOperationException("Lost winning turn.");
+    if (anchor.Root != start || UndoAdviceReplay.TryRestore(anchor, played, session.Current!.RootKey, default) != null)
+        throw new InvalidOperationException("Undo anchor advanced or accepted changed hand.");
+    session.Invalidate();
+    ObserveUndo(restored, anchor);
+    var advice = session.Current!;
+    if (session.SearchCount != 1 || !advice.ReusedWinningContinuation || advice.Plan.Steps.Count != 61 ||
+        advice.Plan.State.Spawn.Train.Rooms.SelectMany(r => r.Units).Single(u => u.IsPyre).Health != 20)
+        throw new InvalidOperationException("Failed to recover the renumbered victory.");
+    BattleAdviceSession.Verify(restored, advice.Plan);
+    using (var fallback = new BattleAdviceSession((_, _) => VerifiedAdviceContinuation.Remaining(winning, 1)))
+    {
+        fallback.Observe(fallback.PrepareObservationAsync(played).GetAwaiter().GetResult(), undo: anchor);
+        if (!SpinWait.SpinUntil(() => { fallback.Poll(); return fallback.Status != BattleAdviceStatus.Planning; }, 30000)
+            || fallback.SearchCount != 1 || fallback.Current is not { ReusedWinningContinuation: false })
+            throw new InvalidOperationException("Changed hand must fall back to search.");
+    }
+    Console.WriteLine("UNDO PASS 61 verified steps, no additional search.");
+    return;
+}
 if (args.Length == 2 && args[0] == "--sweep-formation")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);
