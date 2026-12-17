@@ -91,7 +91,35 @@ if (args.Length == 2 && args[0] == "--true-final-rank-ten-relics")
         throw new InvalidOperationException("Expected four slays and two linked hits without preview leakage.");
     if (!checkedShell) throw new InvalidOperationException("Missing top-floor Shattered Shell.");
     if (deployed.Count != 6) throw new InvalidOperationException("Expected six distinct opening units.");
-    Console.WriteLine("True final boss birth, opening units, linked combat spells and mid-battle summons passed.");
+    var route = fixture.RootElement.GetProperty("Actions").Deserialize<PlayCardAction?[]>()!
+        .Select(a => new BattleSearchStep(a, a == null)).ToArray();
+    var fifth = BattlePlannerChecks.Replay(opening, route, out var outcome);
+    if (fifth.Spawn.Turn != 5 || outcome != RoomOutcome.Exchanged)
+        throw new InvalidOperationException("Expected a live fifth turn for the hammer.");
+    var targets = BattleActionModel.EnumerateSupportedPlays(fifth)
+        .Where(a => a.CardInstanceId == 23 && a.RoomIndex == 2).Select(a => a.TargetUnitId).ToHashSet();
+    var allies = fifth.Spawn.Train.Rooms[2].Units.Where(u => u.Team == CombatTeam.Player).ToArray();
+    if (allies.Length != 4 || !targets.SetEquals(allies.Select(u => u.Id)))
+        throw new InvalidOperationException("Hammer must support both fresh and replacement targets.");
+    foreach (var host in allies.Where(u => u.EquipmentCards.Count == 1))
+    {
+        int previous = host.EquipmentCards.Single();
+        var changed = BattleActionModel.PlayCard(fifth, new PlayCardAction(23, 2, targetUnitId: host.Id)).State!;
+        var train = changed.Spawn.Train;
+        var equipped = train.Rooms[2].Units.Single(u => u.Id == host.Id);
+        if (equipped.EquipmentCards is not [23] || train.Context!.FindCard(previous)?.EquippedUnitId != 0 ||
+            train.Context.FindCard(23)?.EquippedUnitId != host.Id ||
+            !(previous switch
+            {
+                22 => equipped is { BaseAttack: 61, MaxHealth: 208, Health: 208 } &&
+                    !equipped.Triggers.Any(t => t.Effects.Any(e => e.Type == "CardEffectAdjustMaxHealth")),
+                31 => equipped.BaseAttack == 20 && equipped.Status("unit_grafted_equipment") == null &&
+                    equipped.Status("multistrike") == null,
+                _ => false
+            })) throw new InvalidOperationException($"Invalid equipment replacement on {host.AssetKey}.");
+        Advance(changed);
+    }
+    Console.WriteLine("True final boss birth, spells, summons, sweep and equipment replacement passed.");
     return;
 }
 if (args.Length == 2 && args[0] == "--undo-winning-turn")

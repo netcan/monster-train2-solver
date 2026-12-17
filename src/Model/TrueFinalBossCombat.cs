@@ -119,9 +119,16 @@ namespace MonsterTrain2Poju.Model
                 UnhealedHealth: 10, TriggerUpgrades.Count: 1 } ||
              m is { AssetKey: "", DataId: "", UnhealedHealth: 0 } && m.TriggerUpgrades?.Count is not > 0);
 
+        private const string OldGrowthCard = "fa78eb5b-5475-4012-810b-961f72a0c76d";
+
+        private static bool ReplacedOldGrowth(CombatUnit unit, CombatContext context) =>
+            context.OtherPiles?.Any(pile => pile.Name == "Standby" &&
+                pile.EquipmentConditions?.Any(binding => binding.HostUnitId == unit.Id &&
+                    context.FindCard(binding.CardId) is { DataId: OldGrowthCard, EquippedUnitId: 0 }) == true) == true;
+
         private static bool HasOldGrowth(CombatUnit unit, CombatContext? context) =>
             unit.EquipmentCards is [var id] &&
-            context?.FindCard(id) is { DataId: "fa78eb5b-5475-4012-810b-961f72a0c76d",
+            context?.FindCard(id) is { DataId: OldGrowthCard,
                 MaskDescriptor.Definition.CardType: "Equipment", ExternalInteractions.Count: 0 } &&
             unit.Modifiers?.Upgrades.Where(GrowthOrEmptyModifier).Select(m => m.AssetKey).ToArray()
                 is ["OldGrowth_Upgrade", ""] &&
@@ -143,6 +150,10 @@ namespace MonsterTrain2Poju.Model
             // The body enters the room before UnitGraftModel attaches the equipment.
             if (unit.EquipmentCards.Count == 0)
                 return !unit.Modifiers.Upgrades.Any(DoubleEdgedArms) && unit.Status("unit_grafted_equipment") == null;
+            if (source.GraftedEquipmentCardId is int previous && !unit.EquipmentCards.Contains(previous))
+                return context.FindCard(previous) is { DataId: arms, EquippedUnitId: 0, MaskDescriptor: { } mask } &&
+                    mask.BaseTraits.Concat(mask.TemporaryTraits).Any(t => t.GraftSevered == true) &&
+                    !unit.Modifiers.Upgrades.Any(DoubleEdgedArms) && unit.Status("unit_grafted_equipment") == null;
             // The graft status is applied after equipment validation.
             return unit.EquipmentCards is [var id] && source.GraftedEquipmentCardId == id &&
                 context.FindCard(id)?.DataId == arms && unit.Modifiers.Upgrades.Count(DoubleEdgedArms) == 1 &&
@@ -173,7 +184,8 @@ namespace MonsterTrain2Poju.Model
             bool bearer = GraftedBearer(unit, context);
             bool hammer = HasHammer(unit, context);
             if (unit.Team != CombatTeam.Player || unit.IsPyre || !unit.CanAttack || unit.EndsBattleOnDeath ||
-                unit.Ability != null && unit.AssetKey != "MonsterHarvestAttack" || unit.EquipmentCards.Count != 0 && !oldGrowth && !bearer && !hammer ||
+                unit.Ability != null && unit.AssetKey != "MonsterHarvestAttack" || unit.EquipmentCards.Count != 0 && !oldGrowth && !hammer &&
+                    !(bearer && unit.Modifiers!.Upgrades.Any(DoubleEdgedArms)) ||
                 unit.Modifiers is not { SpawnerMatchesDefinition: true, IsClone: false } mods ||
                 context?.FindCard(unit.SpawnerCardId) is not { Temporary.Upgrades.Count: > 0 } card ||
                 card.Temporary.Upgrades[0].AssetKey != "PyreHeartSavagery_UpgradeData" ||
@@ -195,7 +207,13 @@ namespace MonsterTrain2Poju.Model
                 return false;
             long extraHealth = unit.MaxHealth - (long)CardModifierModel.UpgradedStat(health, "Health", true, card.Permanent)
                 - mods.Upgrades.Sum(m => (long)m.Stats.Health) - (beforeSpawn ? 0 : HollowSpawnHealth(unit));
-            if (oldGrowth ? extraHealth < 10 || extraHealth % 10 != 0 : extraHealth != 0) return false;
+            // Old Growth heals permanently raise this body's maximum health. Removing
+            // the equipment removes its own ten health, not previous healing triggers.
+            if (oldGrowth || extraHealth != 0)
+            {
+                if (extraHealth < 10 || extraHealth % 10 != 0) return false;
+                if (!oldGrowth && !(hammer && ReplacedOldGrowth(unit, context))) return false;
+            }
             // Growth is reflected in the permanent card after live kills, but
             // temporary combat previews only update the actor.
             long damage = CardModifierModel.UpgradedStat(attack, "Damage", true, card.Permanent);
