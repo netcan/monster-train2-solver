@@ -55,6 +55,7 @@ namespace MonsterTrain2Poju.Probe
                     RelicBothSidesUnitsProbe.Matches(owner) ||
                     RelicSkullCollectorsProbe.Matches(save, owner) ||
                     CardBranchMaskProbe.Enabled && SupportsHandOrEmber(owner, save) ||
+                    CardBranchMaskProbe.Enabled && SupportsChaosCost(owner, save) ||
                     owner.GetRelicDataID() == RelicUnitSpawnCountModel.DataId &&
                     owner.GetEffects() is [RelicEffectExtraSpawnsFirstUnitPerTurn] ||
                     owner.GetRelicDataID() == RelicModel.PreventMonsterDamageOwnerId &&
@@ -160,6 +161,18 @@ namespace MonsterTrain2Poju.Probe
 
         internal static bool BigMonstersActive(SaveManager save) =>
             save.GetMutators().Any(owner => SupportsBigMonsters(owner, save));
+
+        private static bool SupportsChaosCost(MutatorState owner, SaveManager save)
+        {
+            if (owner.GetRelicDataID() != RelicRandomDrawCostModel.ChaosCostId ||
+                owner.GetEffects() is not [RelicEffectAddRelicStartOfRun] ||
+                typeof(SaveManager).Module.ModuleVersionId != new Guid("bf93f060-beda-46b1-b808-95ebf1e9a99d")) return false;
+            var definition = save.GetAllGameData().FindMutatorData(owner.GetRelicDataID());
+            return definition != null && definition.name == "ChaosCost" && !definition.DisallowInDeploymentPhase &&
+                definition.GetEffects() is [var grant] && grant.GetEffectConditions().Count == 0 &&
+                grant.GetParamRelic()?.GetID() == RelicRandomDrawCostModel.DataId &&
+                save.GetCollectedRelics().Count(r => r.GetRelicDataID() == RelicRandomDrawCostModel.DataId) == 1;
+        }
 
         private static bool SupportsHandOrEmber(MutatorState owner, SaveManager save)
         {

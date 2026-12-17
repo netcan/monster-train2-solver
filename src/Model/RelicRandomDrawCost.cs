@@ -21,6 +21,16 @@ namespace MonsterTrain2Poju.Model
 
     internal static class RelicRandomDrawCostModel
     {
+        internal const string ChaosCostId = "dd390c37-07e3-4bde-9c0d-4ca7c57512d9";
+        internal static bool SupportsChaosCost(IReadOnlyList<CombatRelicState> relics)
+        {
+            var owners = relics.Where(r => r.DataId == ChaosCostId).ToArray();
+            var acquired = relics.Where(r => r.DataId == DataId).ToArray();
+            return owners is [{ AssetKey: "ChaosCost", IsCovenant: false, DisallowedInPlacementPhase: false,
+                       EffectTypes: [RelicHandAndEmberModel.StartingRelicEffect] }] &&
+                acquired is [{ ResourceEffects: [var cost, _] }] && Validate(acquired[0], cost) == null;
+        }
+
         internal const string Effect = "RelicEffectRandomCardCostOnDraw";
         internal const string DataId = "834f4c02-2987-469c-8634-eac97f2f67c8";
         internal const string AssetKey = "RandomCardCostOnDraw";

@@ -1,6 +1,24 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
 using MonsterTrain2Poju.Fixtures;
+if (args.Length == 2 && args[0] == "--chaos-cost")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var opening = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    var relics = opening.Spawn.Train.Context!.Relics!;
+    var acquired = relics.Single(r => r.DataId == RelicRandomDrawCostModel.DataId);
+    var owner = relics.Single(r => r.DataId == RelicRandomDrawCostModel.ChaosCostId);
+    if (RelicModel.Validate(relics) != null ||
+        RelicModel.Validate(relics.Where(r => r != acquired).ToArray()) == null ||
+        RelicModel.Validate(relics.Append(acquired).ToArray()) == null ||
+        RelicModel.Validate(relics.Append(owner).ToArray()) == null)
+        throw new InvalidOperationException("ChaosCost requires exactly one grant and one acquired draw-cost relic.");
+    var draw = BattleTurnModel.EndTurn(opening);
+    if (draw.State?.Spawn.Turn != 1 || BattleActionModel.EnumerateSupportedPlays(draw.State).Count == 0)
+        throw new InvalidOperationException(draw.UnsupportedReason ?? "Expected playable cards after the opening draw.");
+    Console.WriteLine("ChaosCost grant, randomized opening draw and invalid relic combinations passed.");
+    return;
+}
 if (args.Length == 2 && args[0] == "--true-final-rank-ten-relics")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

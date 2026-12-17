@@ -645,6 +645,14 @@ namespace MonsterTrain2Poju.Model
                         if (RelicHandAndEmberModel.OriginalHand(relic) && relics.Count(RelicHandAndEmberModel.OriginalHand) == 1) continue;
                         return Fail("Missing, changed or duplicate original hand discard mutator.", true);
                     }
+                    // ChaosCost grants the draw-cost relic once at run start. Only the
+                    // acquired relic participates in battle draws.
+                    if (effect == RelicHandAndEmberModel.StartingRelicEffect && relic.DataId == RelicRandomDrawCostModel.ChaosCostId)
+                    {
+                        sawListCheck = true;
+                        if (RelicRandomDrawCostModel.SupportsChaosCost(relics)) continue;
+                        return Fail("Missing or changed ChaosCost mutator or its acquired draw-cost relic.", true);
+                    }
                     if (effect == RelicHandAndEmberModel.SuppressBaseEnergyEffect ||
                         effect == RelicHandAndEmberModel.StartingRelicEffect && relic.DataId == RelicHandAndEmberModel.EmberOwnerId)
                     {
