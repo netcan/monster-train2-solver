@@ -292,6 +292,16 @@ namespace MonsterTrain2Poju.Model
                     if (!actors.TryGetValue(original.Id, out CombatUnit? tested)) return RestorePrimaryEffects(original);
                     return PreviewEffectsModel.Restore(RestorePrimaryEffects(original), tested, removed);
                 }
+                foreach (var retained in originalWorld.RetainedUnits)
+                {
+                    if (!retained.Preview || retained.Unit.Team != CombatTeam.Enemy) continue;
+                    var enemy = actors.TryGetValue(retained.Unit.Id, out var testedEnemy) ? testedEnemy : retained.Unit;
+                    var recovered = PreviewBirthModel.RecoverEnemyPrimary(enemy, context);
+                    if (recovered == null)
+                        return new TrainCombatResult(null, RoomOutcome.Unsupported, Array.Empty<RoomCombatResult>(),
+                            "Missing preview enemy birth definition for " + enemy.AssetKey);
+                    actors[enemy.Id] = recovered;
+                }
                 // HeroManager's global preview reset also reaches enemy births
                 // retained by earlier temporary boss-kill previews this turn.
                 context = context.WithEnchantments(new EnchantmentWorld(source.Rooms.Select(room => new RoomCombatState(room.RoomIndex,
@@ -299,8 +309,7 @@ namespace MonsterTrain2Poju.Model
                     room.ActiveCompanionBossIds)).ToArray(),
                     source.Movement, source.EnemySlotsPerRoom, originalWorld.RetainedUnits.Select(actor =>
                         actor.Preview && actor.Unit.Team == CombatTeam.Enemy ? new EnchantmentRetainedUnit(
-                            PreviewBirthModel.Restore(actors.TryGetValue(actor.Unit.Id, out CombatUnit? tested) ? tested : actor.Unit,
-                                removed), -1, false) :
+                            PreviewBirthModel.Restore(actors[actor.Unit.Id], removed), -1, false) :
                         actor.Preview && actor.Unit.Team == CombatTeam.Player && originalPoints?.Units.Any(point =>
                             point.UnitId == actor.Unit.Id && point.SpawnedInPreview) == true ? PreviewBirthModel.CancelPlayer(actor) : new EnchantmentRetainedUnit(
                             RestoreEnchantments(actor.Unit), actor.RoomIndex, actor.Preview))

@@ -1,6 +1,27 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
 using MonsterTrain2Poju.Fixtures;
+if (args.Length == 2 && args[0] == "--preview-enemy-reset")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var opening = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    var train = opening.Spawn.Train;
+    var captured = train.Context!.Enchantments!.RetainedUnits.Single(u => u.Preview && u.Unit.Team == CombatTeam.Enemy);
+    if (captured.Unit.DeathState?.PreviewPrimary != null || captured.Unit.Statuses.Count == 0)
+        throw new InvalidOperationException("Expected a captured preview summon without its private primary.");
+    for (int i = 0; i < 2; i++)
+    {
+        var result = BattlePreviewModel.Refresh(train, opening.PlayRules);
+        train = result.State ?? throw new InvalidOperationException(result.UnsupportedReason);
+        var reset = train.Context!.Enchantments!.RetainedUnits.Single(u => u.Unit.Id == captured.Unit.Id);
+        if (reset.Preview || reset.RoomIndex != -1 || reset.Unit.AssetKey != captured.Unit.AssetKey ||
+            reset.Unit.Statuses.Count != 0 || reset.Unit.Triggers.Any(t => t.HasTriggered) ||
+            reset.Unit.Health != reset.Unit.MaxHealth || reset.Unit.MoonPhaseMask != 4)
+            throw new InvalidOperationException("Preview enemy retained simulated effects after reset.");
+    }
+    Console.WriteLine("Captured enemy summon and consecutive preview resets passed.");
+    return;
+}
 if (args.Length == 2 && args[0] == "--chaos-cost")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

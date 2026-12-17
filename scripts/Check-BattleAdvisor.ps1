@@ -31,6 +31,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Upgraded ability preview triggered a new search.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --undo-winning-turn tests/fixtures/advisor/continuations/undo-winning-turn.mt2f
     if ($LASTEXITCODE -ne 0) { throw 'Undo victory recovery failed.' }
+    dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --preview-enemy-reset tests/fixtures/planning/search/preview-enemy-reset.mt2f
+    if ($LASTEXITCODE -ne 0) { throw 'Captured preview enemy reset failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --chaos-cost tests/fixtures/planning/search/chaos-cost-mutators.mt2f
     if ($LASTEXITCODE -ne 0) { throw 'ChaosCost opening draw failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --true-final-rank-ten-relics tests/fixtures/planning/search/true-final-rank-ten-relics.mt2f

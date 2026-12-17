@@ -594,6 +594,24 @@ namespace MonsterTrain2Poju.Model
                 bumpRules: raw.BumpRules, lastFeederId: raw.LastFeederId, moonPhaseMask: raw.MoonPhaseMask, damageHistory: raw.DamageHistory);
         }
 
+        // Captured previews lack the private primary copy created by HeroUnitBirth.
+        // Rebuild from the original summon definition, never from the damaged preview.
+        internal static CombatUnit? RecoverEnemyPrimary(CombatUnit actor, CombatContext context)
+        {
+            if (actor.DeathState?.PreviewPrimary != null) return actor;
+            if (actor.Team != CombatTeam.Enemy || actor.SpawnerCardId != 0 || actor.DeathState == null ||
+                context.SummonCatalog?.Units.Where(entry => entry.HeroDefinition?.Unit.AssetKey == actor.AssetKey)
+                    .ToArray() is not [{ HeroDefinition: { } definition }] ||
+                definition.ExternalInteractions.Count != 0 || definition.Unit.Team != actor.Team ||
+                definition.Unit.IsBoss == true || definition.Unit.EndsBattleOnDeath ||
+                AbilityLifecycleModel.SpawnError(definition.Unit, context) != null) return null;
+            var initial = AbilityLifecycleModel.SuppressAtSpawn(definition.Create(actor.Id), context);
+            if (initial.Triggers.Any(t => actor.Triggers.Count(observed => observed.StateId == t.StateId) != 1 ||
+                !actor.Triggers.Any(observed => observed.StateId == t.StateId && observed.Kind == t.Kind &&
+                    observed.Effects.Select(e => e.Type).SequenceEqual(t.Effects.Select(e => e.Type))))) return null;
+            return actor.WithDeathState(actor.DeathState.WithPreviewPrimary(InitialPrimary(definition.Unit, initial, actor.Id, 0)));
+        }
+
         internal static CombatUnit Restore(CombatUnit preview, IReadOnlyCollection<int> removedIds, bool afterFrame = false)
         {
             CombatUnit primary = preview.DeathState?.PreviewPrimary ?? throw new ArgumentException("A preview-born actor needs its initial primary state.");
