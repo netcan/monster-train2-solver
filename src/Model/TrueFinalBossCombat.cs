@@ -95,10 +95,16 @@ namespace MonsterTrain2Poju.Model
              change is { AssetKey: "", DataId: "", Lifecycle: not null } &&
                 change.Stats.Damage != 0 && (long)change.Stats.Damage + change.Stats.Health == 0);
 
-        private static bool MatchingChanges(UnitModifiers mods, CardInstanceState card)
+        private static bool ShellGrowth(CardUpgradeModifier m) =>
+            m is { AssetKey: "ShatteredShellTrigger", DataId: "214658eb-db42-4734-879c-ff7414d8f21b",
+                Stats: { Damage: > 0, Health: 0 }, ExternalInteractions.Count: 0, Statuses.Count: 0, AbilityUpgrade: null } &&
+            m.Stats.Damage % 3 == 0 && Numeric(m.Stats) && m.TriggerUpgrades?.Count is not > 0;
+
+        private static bool MatchingChanges(UnitModifiers mods, CardInstanceState card, bool shell)
         {
             if (card.Temporary.Upgrades.Count == 1) return !mods.Upgrades.Any(CombatStatChange);
-            var changes = card.Temporary.Upgrades.Skip(1);
+            // Slay updates the live card before the actor. Preview growth only changes the actor.
+            var changes = card.Temporary.Upgrades.Skip(1).Where(m => !shell || !ShellGrowth(m));
             return changes.All(CombatStatChange) && changes.Select(Key)
                 .SequenceEqual(mods.Upgrades.Where(CombatStatChange).Select(Key));
 
@@ -143,14 +149,31 @@ namespace MonsterTrain2Poju.Model
                 unit.Status("multistrike")?.Stacks == 1;
         }
 
+        private static bool HammerTrigger(CombatTrigger trigger) => trigger is
+            { Kind: "OnKill", FireCount: 1, Once: false, Effects: [
+                { Type: "CardEffectAdjustRoomCapacity", Value: 1,
+                  Action: { Type: "AdjustCapacity", Target: "Room", Value: 1 } }] };
+
+        private static bool HammerUpgrade(CardUpgradeModifier m) => m is
+            { AssetKey: "EventCard_HephsHammer_Equipment", DataId: "29645a63-f588-467f-ab02-08bdaec9c68f",
+              Stats: { Damage: 20, Health: 0, Size: 0 }, ExternalInteractions.Count: 0,
+              Statuses.Count: 0, AbilityUpgrade: null, TriggerUpgrades: [var trigger] } && HammerTrigger(trigger);
+
+        private static bool HasHammer(CombatUnit unit, CombatContext? context) =>
+            unit.EquipmentCards is [var id] &&
+            context?.FindCard(id) is { DataId: "87c155c4-55e4-4434-a99d-1dda85d5784c",
+                MaskDescriptor.Definition.CardType: "Equipment", ExternalInteractions.Count: 0 } &&
+            unit.Modifiers?.Upgrades.Count(HammerUpgrade) == 1 && unit.Triggers.Count(HammerTrigger) == 1;
+
         // The Pyre Heart installs a temporary slay trigger on each monster.
         // Keep the source card and all triggers for the ordinary combat engine.
         private static bool SupportsSavageryAlly(CombatUnit unit, CombatContext? context, bool beforeSpawn)
         {
             bool oldGrowth = HasOldGrowth(unit, context);
             bool bearer = GraftedBearer(unit, context);
+            bool hammer = HasHammer(unit, context);
             if (unit.Team != CombatTeam.Player || unit.IsPyre || !unit.CanAttack || unit.EndsBattleOnDeath ||
-                unit.Ability != null && unit.AssetKey != "MonsterHarvestAttack" || unit.EquipmentCards.Count != 0 && !oldGrowth && !bearer ||
+                unit.Ability != null && unit.AssetKey != "MonsterHarvestAttack" || unit.EquipmentCards.Count != 0 && !oldGrowth && !bearer && !hammer ||
                 unit.Modifiers is not { SpawnerMatchesDefinition: true, IsClone: false } mods ||
                 context?.FindCard(unit.SpawnerCardId) is not { Temporary.Upgrades.Count: > 0 } card ||
                 card.Temporary.Upgrades[0].AssetKey != "PyreHeartSavagery_UpgradeData" ||
@@ -160,11 +183,13 @@ namespace MonsterTrain2Poju.Model
                       AuthoredUnitAbility: false, EquipmentUnitAbility: false, AuthoredGraft: var graft } d || graft != bearer ||
                 d.DataId != card.DataId || d.BaseSize != unit.Size ||
                 d.UnmodifiedSpawnAttack is not int attack || d.UnmodifiedSpawnHealth is not int health ||
-                !MatchingChanges(mods, card) ||
+                !MatchingChanges(mods, card, unit.AssetKey == "ShatteredShell") ||
                 !mods.Upgrades.All(m => CombatStatChange(m) ||
                     oldGrowth && GrowthOrEmptyModifier(m) ||
+                    hammer && (HammerUpgrade(m) || m.AssetKey == "" && GrowthOrEmptyModifier(m)) ||
                     bearer && unit.EquipmentCards.Count == 1 &&
                         (DoubleEdgedArms(m) || m.AssetKey == "" && GrowthOrEmptyModifier(m)) ||
+                    unit.AssetKey == "ShatteredShell" && ShellGrowth(m) ||
                     Numeric(m.Stats) && m.ExternalInteractions.Count == 0 &&
                         m.AssetKey is "PyreHeartSavagery_BonusStats_UpgradeData" or "HealOnHarvestTrigger2"))
                 return false;
@@ -195,6 +220,7 @@ namespace MonsterTrain2Poju.Model
                     t.Kind == "OnAttacking" && e.Type == "CardEffectAddStatusEffect" ||
                     t.Kind == "OnEquipmentAdded" && e.Type == "CardEffectHeal" &&
                         context.Relics.Any(r => r.AssetKey == "SurgeonsStitcher" && !TrueFinalBossSpawningModel.UnsupportedRelic(r)) ||
+                    hammer && HammerTrigger(t) ||
                     oldGrowth && t.Kind == "OnHeal" && e.Type == "CardEffectAdjustMaxHealth" && e.Value == 10 ||
                     (unit.AssetKey, t.Kind, e.Type) is
                         ("MonsterChampionAwokenHollow", "OnHeal", "CardEffectDamage") or
@@ -213,6 +239,8 @@ namespace MonsterTrain2Poju.Model
                         ("OnAnyUnitDeathOnFloor", "CardEffectAddTempCardUpgradeToUnits"))) &&
                 unit.Statuses.All(s => s.Id is "buff" or "unit_ability" or "unit_ability_available" or "ephemeral" or "titanite" or "multistrike" or "ambush" or "sweep" or "corruption" or "stealth" ||
                     bearer && s is { Id: "unit_grafted_equipment", Stacks: 1 } ||
+                    s is { Id: "lifesteal", ParamInt: 0, Stacks: > 0, Stackable: true,
+                        RemoveStackAtEnd: false, RemoveWhenTriggered: true } ||
                     s is { Id: "regen", ParamInt: 1, RemoveStackAtEnd: true, Stacks: > 0, Stackable: true } ||
                     CapturedBattleStatus(unit, s, context));
         }
@@ -306,7 +334,16 @@ namespace MonsterTrain2Poju.Model
                         interaction == "Outer train boss" && floor.Units.Any(unit => unit.AssetKey == "Boss_Level9_Entropy_Top_V2")))).Any()) return false;
             CombatUnit[] units = world.Rooms.SelectMany(floor => floor.Units).ToArray();
             int livingPyres = units.Count(unit => unit.IsPyre && unit.Health > 0);
-            if (units.Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && !SupportsAlly(unit, room.Context, unit.Id == beforeSpawnId)) ||
+            // The room engine applies slay upgrades before refreshing the global aura snapshot.
+            bool ValidAlly(CombatUnit unit)
+            {
+                if (SupportsAlly(unit, room.Context, unit.Id == beforeSpawnId)) return true;
+                return unit.AssetKey == "ShatteredShell" && room.Units.Any(current =>
+                    current.Id == unit.Id && current.AssetKey == unit.AssetKey &&
+                    current.SpawnerCardId == unit.SpawnerCardId && current.BaseAttack > unit.BaseAttack &&
+                    current.Modifiers?.Upgrades.Any(ShellGrowth) == true && SupportsAlly(current, room.Context));
+            }
+            if (units.Any(unit => unit.Team == CombatTeam.Player && !unit.IsPyre && !ValidAlly(unit)) ||
                 livingPyres > 1 || !room.Preview && livingPyres != 1)
                 return false;
             string[] assets = { "Boss_Level9_Dominion_V2", "Boss_Level9_Savagery_V2", "Boss_Level9_Entropy_Bot_V2",
@@ -320,8 +357,17 @@ namespace MonsterTrain2Poju.Model
                 CombatUnit unit = bodies.Single(actor => actor.AssetKey == assets[index]);
                 LifeLinkActor actor = links.Actors.Single(link => link.Id == unit.Id);
                 int floor = world.Rooms.Single(candidate => candidate.Units.Any(member => member.Id == unit.Id)).RoomIndex;
+                // Slay upgrades validate the current room before its damage is published
+                // to the enchantment world. Only the previewed outer body can lag.
+                bool pendingPreviewHit = room.Preview && links.CalculatingPreview &&
+                    links.TemporaryPreviewIds == null && actor.OuterBoss && floor == room.RoomIndex &&
+                    unit.Health > actor.Health && (long)actor.Health + links.SharedPreviewHpChange >= unit.Health &&
+                    links.Actors.Where(other => other.OuterBoss && other.Id != actor.Id)
+                        .All(other => other.Health == (long)actor.Health + links.SharedPreviewHpChange) &&
+                    room.Units.Any(current => current.Id == unit.Id && current.AssetKey == unit.AssetKey &&
+                        current.Health == actor.Health && current.MaxHealth == unit.MaxHealth);
                 if (!TrueFinalBossCovenantModel.Adjustment(room.Context, unit.AssetKey, out _, out _) ||
-                    unit.Team != CombatTeam.Enemy || unit.Health != actor.Health || unit.MaxHealth <= 0 || unit.MaxHealth > 99999 || unit.Status("lifelink") == null ||
+                    unit.Team != CombatTeam.Enemy || (unit.Health != actor.Health && !pendingPreviewHit) || unit.MaxHealth <= 0 || unit.MaxHealth > 99999 || unit.Status("lifelink") == null ||
                     actor.OuterBoss != (index >= 2) || actor.LinkedId != (index >= 3 ? bottom : 0) ||
                     index != 1 && floor != floors[index] || index == 1 && floor > 2 ||
                     index >= 2 && (unit.MaxHealth != bodies.Single(body => body.Id ==

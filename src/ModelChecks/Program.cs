@@ -62,6 +62,33 @@ if (args.Length == 2 && args[0] == "--true-final-rank-ten-relics")
         }
         checkedShell = true;
     }
+    // The original draw order gives the hammer on turn one with these two units.
+    BattleTurnState PlayOnBottom(BattleTurnState state, int card, int target = 0)
+    {
+        var move = BattleActionModel.EnumerateSupportedPlays(state).First(a =>
+            a.CardInstanceId == card && a.RoomIndex == 0 && a.TargetUnitId == target &&
+            (target != 0 || a.PlayerPosition == 0));
+        return BattleActionModel.PlayCard(state, move).State!;
+    }
+    BattleTurnState Advance(BattleTurnState state)
+    {
+        var result = BattleTurnModel.EndTurn(state);
+        return result.State ?? throw new InvalidOperationException(result.UnsupportedReason);
+    }
+    var formation = PlayOnBottom(PlayOnBottom(opening, 2), 6);
+    var draw = Advance(formation);
+    var shell = draw.Spawn.Train.Rooms[0].Units.Single(u => u.AssetKey == "ShatteredShell");
+    var armed = PlayOnBottom(draw, 23, shell.Id);
+    var preview = Advance(armed);
+    var live = Advance(preview);
+    var before = preview.Spawn.Train;
+    var after = live.Spawn.Train;
+    if (before.Rooms[0].Units.Single(u => u.Id == shell.Id).BaseAttack != 90 ||
+        before.Context!.RoomCapacities![0].PlayerMaximum != 7 ||
+        after.Rooms[0].Units.Single(u => u.Id == shell.Id).BaseAttack != 106 ||
+        after.Context!.RoomCapacities![0].PlayerMaximum != 11 ||
+        after.Rooms[0].Units.Single(u => u.AssetKey == "Boss_Level9_Entropy_Bot_V2").Health != 4132)
+        throw new InvalidOperationException("Expected four slays and two linked hits without preview leakage.");
     if (!checkedShell) throw new InvalidOperationException("Missing top-floor Shattered Shell.");
     if (deployed.Count != 6) throw new InvalidOperationException("Expected six distinct opening units.");
     Console.WriteLine("True final boss birth, opening units, linked combat spells and mid-battle summons passed.");
