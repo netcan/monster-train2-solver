@@ -1,6 +1,26 @@
 using System.Collections.Concurrent;
 using MonsterTrain2Poju.Model;
 using MonsterTrain2Poju.Fixtures;
+if (args.Length == 2 && args[0] == "--juice-exhaust")
+{
+    using var fixture = ModelJson.ReadFixture(args[1]);
+    var opening = fixture.RootElement.GetProperty("Root").Deserialize<BattleTurnState>()!;
+    var draw = BattlePlannerChecks.Replay(opening, new[] { new BattleSearchStep(null, true),
+        new BattleSearchStep(null, true) }, out var outcome);
+    var card = draw.Spawn.Train.Context!.FindCard(7)!;
+    if (outcome != RoomOutcome.Exchanged || card.Temporary.Upgrades is not [{ Stats.Cost: -1, RemoveOnDiscard: true }])
+        throw new InvalidOperationException("Expected a randomized discount on Tome of Horrors.");
+    var play = BattleActionModel.EnumerateSupportedPlays(draw).First(a => a.CardInstanceId == 7 && a.RoomIndex == 0);
+    var result = BattleActionModel.PlayCard(draw, play);
+    var train = result.State?.Spawn.Train ?? throw new InvalidOperationException(result.Reason);
+    var units = train.Rooms[0].Units;
+    if (!units.Any(u => u.AssetKey == "AttackerT2_Basic" && u.Status("unstable")?.Stacks == 100) ||
+        !units.Any(u => u.AssetKey == "ClericT2_DiscipleofRuin" && u.Status("undying")?.Stacks == 2) ||
+        !train.Context!.OtherPiles!.Single(p => p.Name == "Exhausted").Cards.Any(c => c.InstanceId == 7))
+        throw new InvalidOperationException("Expected two independently targeted doubled effects and exhaustion.");
+    Console.WriteLine("Juice, random draw cost, random spell targets and exhaust passed.");
+    return;
+}
 if (args.Length == 2 && args[0] == "--preview-enemy-reset")
 {
     using var fixture = ModelJson.ReadFixture(args[1]);

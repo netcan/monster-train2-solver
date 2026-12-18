@@ -9,6 +9,8 @@ try {
         dotnet build src/ModelChecks/ModelChecks.csproj -c Release --no-restore -p:WarningLevel=0 -v:q
         if ($LASTEXITCODE -ne 0) { throw 'Advice check build failed.' }
     }
+    dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --juice-exhaust tests/fixtures/planning/search/juice-exhaust.mt2f
+    if ($LASTEXITCODE -ne 0) { throw 'Juice and exhaust failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --discount-juice-pseudoscience tests/fixtures/advisor/continuations/discount-juice-pseudoscience.mt2f
     if ($LASTEXITCODE -ne 0) { throw 'Discounted Juice Pseudoscience failed.' }
     dotnet run --project src/ModelChecks/ModelChecks.csproj -c Release --no-build -- --revenge-harvest-trial tests/fixtures/bosses/outer/angel-duo-revenge-harvest-trial.mt2f

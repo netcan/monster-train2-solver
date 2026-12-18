@@ -62,12 +62,18 @@ namespace MonsterTrain2Poju.Model
                 mainEffects[0] == "CardEffectAddTempCardUpgradeToUnits" &&
                 mainEffects[1] == "CardEffectAddStatusEffect";
             bool orderedStatus = OrderedCorruptionStatus(card, traits);
+            // Exhaust changes the destination after casting, not status scaling.
+            const string exhaust = "CardTraitExhaustState";
+            bool exhaustStatus = descriptor.SourceTraits is [{ Type: exhaust, Scaling: false, Int: 0, Int2: 0, Int3: 0,
+                    Bool: false, Str: "", Float: 0 }] &&
+                mainEffects.All(effect => effect == "CardEffectAddStatusEffect") &&
+                traits.CombinedTraits is [{ RuntimeType: exhaust, DeclaredName: exhaust } first, _] && Ordinary(first, 0);
             if (descriptor.Definition.DataId != card.DataId || descriptor.Definition.CardType != "Spell" ||
                 descriptor.Definition.XCost || descriptor.Definition.IsSpawner || descriptor.Definition.HasSpawnData ||
                 descriptor.Definition.AuthoredGraft || descriptor.PermanentGraft || descriptor.GraftedEquipment != null ||
                 descriptor.AuthoredCastEffects.Any(effect => !KnownEffect(effect)) ||
                 descriptor.PermanentReplacements.Count != 0 ||
-                (!orderedStatus && descriptor.SourceTraits is not { Count: 0 }) || descriptor.KillTriggers?.Count is > 0 ||
+                (!orderedStatus && !exhaustStatus && descriptor.SourceTraits is not { Count: 0 }) || descriptor.KillTriggers?.Count is > 0 ||
                 descriptor.SpareTriggers?.Count is > 0 || mainEffects.Count == 0 ||
                 !upgradeThenStatus && mainEffects.Any(effect => !KnownEffect(effect)) ||
                 card.Permanent.Upgrades.Count != 1 || !SimpleUpgrade(card.Permanent.Upgrades[0]) ||
@@ -80,7 +86,7 @@ namespace MonsterTrain2Poju.Model
             var added = card.Permanent.Upgrades[0].Lifecycle!.AddedTraits[0];
             return juice.Length == 1 && juice[0].RuntimeType == added.RuntimeType &&
                 juice[0].DeclaredName == added.DeclaredName && Ordinary(juice[0], added.DefinitionParamInt) &&
-                (orderedStatus || traits.CombinedTraits.All(trait => IsTrait(trait.RuntimeType) ||
+                (orderedStatus || exhaustStatus || traits.CombinedTraits.All(trait => IsTrait(trait.RuntimeType) ||
                     trait.RuntimeType == "CardTraitFreeze" && trait.DeclaredName == trait.RuntimeType && Ordinary(trait, 0)));
         }
 
@@ -112,7 +118,10 @@ namespace MonsterTrain2Poju.Model
                 trait.ParameterUpgradeCastEffects.Count == 0;
         }
         private static bool SimpleStatusPayload(CardUpgradeModifier upgrade) =>
-            upgrade.Stats.Damage == 0 && upgrade.Stats.Health == 0 && upgrade.Stats.Cost == 0 && upgrade.Stats.Heal == 0 &&
+            // RandomCardCostOnDraw adds a cost-only modifier until discard.
+            (upgrade.Stats.Cost == 0 || upgrade is { AssetKey: "", DataId: "", RemoveOnDiscard: true,
+                Statuses.Count: 0, MaskMetadata.Statuses.Count: 0 } && upgrade.Lifecycle?.Values.Stats.Cost == upgrade.Stats.Cost) &&
+            upgrade.Stats.Damage == 0 && upgrade.Stats.Health == 0 && upgrade.Stats.Heal == 0 &&
             upgrade.Stats.Size == 0 && upgrade.Stats.XCost == 0 && upgrade.Stats.EquipmentLimit == 0 && upgrade.Stats.UpgradeSlotCount == 0 &&
             upgrade.UnhealedHealth == 0 && upgrade.DamageBuff == 0 && upgrade.ExternalInteractions.Count == 0 &&
             upgrade.AbilityUpgrade == null && upgrade.TriggerUpgrades?.Count is not > 0 && upgrade.SelfAttackRules?.Count is not > 0 &&
