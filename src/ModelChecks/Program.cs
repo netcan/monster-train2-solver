@@ -18,7 +18,28 @@ if (args.Length == 2 && args[0] == "--juice-exhaust")
         !units.Any(u => u.AssetKey == "ClericT2_DiscipleofRuin" && u.Status("undying")?.Stacks == 2) ||
         !train.Context!.OtherPiles!.Single(p => p.Name == "Exhausted").Cards.Any(c => c.InstanceId == 7))
         throw new InvalidOperationException("Expected two independently targeted doubled effects and exhaustion.");
-    Console.WriteLine("Juice, random draw cost, random spell targets and exhaust passed.");
+    var first = BattleTurnModel.EndTurn(opening).State!;
+    var workspace = new BattleSearchWorkspace();
+    var deployed = BattleTacticalPolicy.Choose(first, out _, 2, workspace)!.Result.State!;
+    var spike = BattleActionModel.EnumerateActions(deployed, 16, false).SupportedCandidates;
+    if (spike.Count(c => c.Result.State!.Spawn.Train.Rooms.SelectMany(r => r.Units)
+            .Any(u => u.IsBoss == true && u.Status("undying")?.Stacks == 2)) != 2)
+        throw new InvalidOperationException("Expected two legal random-target casts that revive a boss.");
+    var baseline = BattleTacticalPolicy.Choose(deployed, out _, 2, workspace)!.Action;
+    if (baseline.CardInstanceId != 9 || baseline.MixSelections.Count != 2 ||
+        baseline.MixSelections.Any(m => m.ChoiceIndex != 0))
+        throw new InvalidOperationException("Expected stable Mix instead of a wasted or harmful revive.");
+    string Draft(int seed)
+    {
+        var choice = BattleTacticalPolicy.Choose(deployed, out _, 2, workspace, exploration: new Random(seed))!;
+        if (choice.Action.CardInstanceId != 9 || !BattleActionModel.PlayCard(deployed, choice.Action).Supported)
+            throw new InvalidOperationException("Expected a replayable alternative Mix.");
+        return string.Join(",", choice.Action.MixSelections.Select(m => m.ChoiceIndex));
+    }
+    var drafts = Enumerable.Range(0, 10).Select(Draft).ToArray();
+    if (drafts.Distinct().Count() < 2 || drafts[0] != Draft(0))
+        throw new InvalidOperationException("Expected deterministic diversity across Mix exploration seeds.");
+    Console.WriteLine("Juice, random draw cost, random spell targets, Mix exploration and exhaust passed.");
     return;
 }
 if (args.Length == 2 && args[0] == "--preview-enemy-reset")

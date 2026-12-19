@@ -9,6 +9,26 @@ namespace MonsterTrain2Poju.Model
     public static class BattleTacticalPolicy
     {
         private const double UnwantedTargetRank = double.NegativeInfinity;
+        private static double RandomCastValue(BattleTurnState before, BattleTurnState after, int roomIndex)
+        {
+            var survivors = after.Spawn.Train.Rooms.Single(r => r.RoomIndex == roomIndex).Units;
+            double value = 0;
+            foreach (var unit in before.Spawn.Train.Rooms.Single(r => r.RoomIndex == roomIndex).Units)
+            {
+                var next = survivors.FirstOrDefault(u => u.Id == unit.Id);
+                int Change(string id) => (next?.Status(id)?.Stacks ?? 0) - (unit.Status(id)?.Stacks ?? 0);
+                double gain = (next?.Health ?? 0) - unit.Health + Change("armor");
+                if (next != null)
+                {
+                    gain += (double)next.Attack * next.Attacks - (double)unit.Attack * unit.Attacks;
+                    gain += Change("undying") * Math.Min(300d, (double)unit.MaxHealth + unit.Attack);
+                    gain -= Change("unstable") + Change("pyregel") * 3d;
+                }
+                value += unit.Team == CombatTeam.Player ? gain : -gain;
+            }
+            return value;
+        }
+
         public static SupportedActionCandidate? Choose(BattleTurnState source,
             out IReadOnlyList<UnsupportedActionAttempt> unsupported, int preferredDeploymentRoom = 2)
             => Choose(source, out unsupported, preferredDeploymentRoom, null);
@@ -105,6 +125,9 @@ namespace MonsterTrain2Poju.Model
                 if (rule.Effects.Concat(rule.OnCastEffects).Any(effect => effect.Recursion != null || effect.SpikeRecipe != null ||
                     effect.Type is "ChooseDiscard" or "FreezeCard" or "DuplicateCard" or "MergeEquipment" or "Mix"))
                 {
+                    // Sample tied Mix drafts only in exploratory rollouts. Keep the stable
+                    // first choice on baseline routes and never consume battle RNG here.
+                    int MixTie(PlayCardAction action) => action.MixSelections.Count > 0 ? exploration?.Next() ?? 0 : 0;
                     // This seed's rank depends on the input and captured state,
                     // never the simulated successor. Try inputs in that same
                     // stable order and stop at the first legal result instead
@@ -115,7 +138,8 @@ namespace MonsterTrain2Poju.Model
                         foreach (PlayCardAction action in Inputs(choice.token, rule)
                             .SelectMany(action => BattleActionModel.EnumerateRecursionChoices(source, action, rule))
                             .Where(action => Rank(action, rule) > UnwantedTargetRank)
-                            .OrderByDescending(action => Rank(action, rule)).ThenBy(action => action.TargetUnitId))
+                            .OrderByDescending(action => Rank(action, rule)).ThenBy(action => action.TargetUnitId)
+                            .ThenBy(MixTie))
                         {
                             if (StopRequested()) return ChooseAbility(cachedAbilities);
                             BattleActionResult result = Play(source, action);
@@ -130,7 +154,7 @@ namespace MonsterTrain2Poju.Model
                     omitted.AddRange(actions.UnsupportedAttempts);
                     SupportedActionCandidate? selected = actions.SupportedCandidates.Where(candidate => Rank(candidate.Action, rule) > UnwantedTargetRank)
                         .OrderByDescending(candidate => Rank(candidate.Action, rule))
-                        .ThenBy(candidate => candidate.Action.TargetUnitId).FirstOrDefault();
+                        .ThenBy(candidate => candidate.Action.TargetUnitId).ThenBy(candidate => MixTie(candidate.Action)).FirstOrDefault();
                     if (selected != null) return selected;
                     continue;
                 }
@@ -140,9 +164,15 @@ namespace MonsterTrain2Poju.Model
                 SupportedActionCandidate? shieldBreakingFallback = null;
                 var ordered = Inputs(choice.token, rule).Where(action => Rank(action, rule) > UnwantedTargetRank)
                     .OrderByDescending(action => Rank(action, rule)).ThenBy(action => action.TargetUnitId);
+                bool grantsRevive = rule.Effects.Any(e => e.Statuses.Any(s => s.Id == "undying"));
+                bool randomRoom = (exploration == null || grantsRevive) &&
+                    context.FindCard(choice.token.InstanceId)?.MaskDescriptor?.RandomTargetsFromRelic == true &&
+                    rule.Effects.Any(e => e.Target == "RandomInRoom");
+                SupportedActionCandidate? bestCast = null;
+                double bestValue = 0;
                 foreach (PlayCardAction action in ordered)
                 {
-                    if (StopRequested()) return shieldBreakingFallback ?? ChooseAbility(cachedAbilities);
+                    if (StopRequested()) return bestCast ?? shieldBreakingFallback ?? ChooseAbility(cachedAbilities);
                     BattleActionResult result = Play(source, action);
                     if (result.Supported)
                     {
@@ -154,11 +184,24 @@ namespace MonsterTrain2Poju.Model
                         // the original legal shield-breaking cast as a fallback.
                         if (OnlyBreaksShield(source, action, rule, result.State!))
                         { shieldBreakingFallback ??= candidate; continue; }
+                        if (randomRoom && result.Outcome == RoomOutcome.Exchanged)
+                        {
+                            // Compare independently simulated successors. A mixed spell can
+                            // roll different recipients for each of its effects.
+                            double value = RandomCastValue(source, result.State!, action.RoomIndex);
+                            if (value > bestValue || bestCast == null && value == 0 && !grantsRevive)
+                            {
+                                bestCast = candidate;
+                                bestValue = value;
+                            }
+                            continue;
+                        }
                         return AccountForEnemySpellReaction(candidate, rule, ordered);
                     }
                     if (result.Rejection == ActionRejection.Unsupported)
                         omitted.Add(new UnsupportedActionAttempt(action, result.Reason ?? "Unsupported tactical-seed action."));
                 }
+                if (bestCast != null) return bestCast;
                 if (shieldBreakingFallback != null) return shieldBreakingFallback;
             }
             return ChooseAbility(cachedAbilities ?? (StopRequested() ? null : Abilities()));

@@ -236,7 +236,9 @@ namespace MonsterTrain2Poju.Model
                         claimSuffixRepair: count > 1 ? ClaimRepair : null,
                         sharedBestWinPyre: count > 1 ? GetBestWinPyre : null,
                         reportWinPyre: count > 1 ? ReportWinPyre : null,
-                        explorationRoom: openingDeployment && count >= 3 ? options.PreferredDeploymentRoom :
+                        explorationRoom: openingDeployment && count >= 3 ?
+                            (source.Spawn.Train.Context?.Relics?.Any(RelicRandomSpellTargetsModel.IsOriginal) == true
+                                ? branchRoom : options.PreferredDeploymentRoom) :
                             skipPrimarySeed && !exploreTerminalRoutes && options.SearchToBattleEnd &&
                             options.AllowShorterHorizon && source.Spawn.Turn > 0 ? branchRoom : (int?)null);
                 }
